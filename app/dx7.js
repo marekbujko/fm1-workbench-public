@@ -140,6 +140,21 @@ const DX7 = (() => {
     return '×' + r.toFixed(2);
   }
 
+  // FM-1+VA's brightness knob (CC 74), as read back from the unit (FINDINGS.md): the levels of operators 1 to 6 after
+  // it. The algorithm's modulators (every operator that is not a carrier) move together, by as much as takes the mean
+  // of their levels (rounded, a half upwards) to round(value * 99 / 127); each stops at 0 and at 99.
+  const brightLevel = v => Math.round(v * 99 / 127);
+  function brightMean(alg, levels) {                     // null for an algorithm with no modulator (32)
+    const mods = [1,2,3,4,5,6].filter(n => !ALGS[alg].carriers.includes(n));
+    return mods.length ? Math.floor((2 * mods.reduce((t, n) => t + levels[n-1], 0) + mods.length) / (2 * mods.length)) : null;
+  }
+  function brighten(alg, levels, v) {
+    const mean = brightMean(alg, levels), car = ALGS[alg].carriers;
+    if (mean === null) return levels.slice();
+    return levels.map((l, i) => car.includes(i + 1) ? l : Math.max(0, Math.min(99, l + brightLevel(v) - mean)));
+  }
+
   return { OP_FIELDS, OP_MAX, G_FIELDS, G_MAX, ALGS, initVoice, clone, clampVoice, cleanName, paramIndex,
-    toVced, fromVced, toVmem, fromVmem, vcedSysex, vmemSysex, paramSysex, opMaskValue, parseSyx, freqLabel };
+    toVced, fromVced, toVmem, fromVmem, vcedSysex, vmemSysex, paramSysex, opMaskValue, parseSyx, freqLabel,
+    brightLevel, brightMean, brighten };
 })();

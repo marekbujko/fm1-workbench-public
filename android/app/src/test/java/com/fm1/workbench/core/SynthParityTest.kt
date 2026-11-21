@@ -29,6 +29,7 @@ class SynthParityTest {
             val buf = FloatArray(len); val blk = FloatArray(128)
             var f = 0
             while (f < len) { synth.render(blk, f.toLong()); blk.copyInto(buf, f, 0, minOf(128, len - f)); f += 128 }
+            assertTrue("$name produced non-finite or over-full-scale audio", buf.all { it.isFinite() && abs(it) <= 1f })
             val head = s.getJSONArray("head")
             var maxDiff = 0.0
             for (i in 0 until head.length()) maxDiff = max(maxDiff, abs(buf[i] - head.getDouble(i)))

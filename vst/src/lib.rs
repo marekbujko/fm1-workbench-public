@@ -12,6 +12,7 @@ use std::sync::Arc;
 use nih_plug::prelude::*;
 
 pub mod algo;
+pub mod beat;
 pub mod dx7;
 pub mod editor;
 pub mod engine;
@@ -38,6 +39,12 @@ const SUSTAIN_CC: u8 = 64;
 const AUDITION_SECONDS: f32 = 0.35;
 /// "Long ago" for kit note times, far enough from `i64::MIN` to subtract block lengths from.
 const PAST: i64 = i64::MIN / 2;
+/// Effect controllers the beat-linked effects move (CC numbers on the effect channel).
+const FX_FILTER_ON: usize = 0;
+const FX_CUTOFF: usize = 2;
+const FX_DELAY_RATE: usize = 10;
+const FX_DIST_ON: usize = 12;
+const FX_DIST_LEVEL: usize = 15;
 /// Where the sample-counting clock starts. Not 0: a message time of 0 means "now".
 const VIRTUAL_EPOCH: u64 = 1 << 32;
 
@@ -71,6 +78,10 @@ pub struct Fm1 {
     sinks: (bool, bool),
     /// Samples processed so far: the clock when the FM-1 is not playing.
     frames: u64,
+    /// FM1_SPEAK: the key to speak at, once `frames` reaches the count beside it.
+    speak_at_start: Option<(u8, u64)>,
+    /// Where the beat is, for the beat-linked effects.
+    beat: beat::Clock,
 }
 
 impl Default for Fm1 {
@@ -99,6 +110,8 @@ impl Default for Fm1 {
             synth: Synth::new(44100.0),
             sinks: (false, false),
             frames: 0,
+            speak_at_start: None,
+            beat: beat::Clock::default(),
         }
     }
 }
@@ -257,10 +270,12 @@ impl Plugin for Fm1 {
             // FM1_SPEAK="some text" speaks it once at start-up, through the audio callback as
             // the Speak button would: a way to check speech in the standalone build.
             if let Ok(text) = std::env::var("FM1_SPEAK") {
+                // One second in, not at once: the unit is found and given the plugin's voice
+                // in the first moments, and a phrase started behind that burst loses its head
+                // (0.3 s of it, measured on Windows).
                 let settings = speech::Settings { text, ..speech::Settings::default() };
-                let request = speech::SPEAK | settings.key as u32;
+                self.speak_at_start = Some((settings.key, self.frames + buffer_config.sample_rate as u64));
                 self.params.request_speech(settings);
-                self.params.shared.speech.speak.store(request, Ordering::Release);
             }
         }
         true
@@ -301,6 +316,14 @@ impl Plugin for Fm1 {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let samples = buffer.samples() as i64;
+        // The beat at the start of this block: the host's while it plays, counted from the tempo
+        // otherwise. Copied out now; the context is borrowed again for the note events.
+        let (tempo, beats) = {
+            let transport = context.transport();
+            let tempo = transport.tempo.filter(|bpm| *bpm > 0.0).unwrap_or(120.0);
+            let seconds = samples as f64 / self.sample_rate.max(1.0) as f64;
+            (tempo, self.beat.tick(transport.pos_beats(), transport.playing, tempo, seconds))
+        };
         let Some(out) = &mut self.out else {
             for channel in buffer.as_slice() {
                 channel.fill(0.0);
@@ -333,7 +356,15 @@ impl Plugin for Fm1 {
                 frame,
             };
             self.engine.release_all(key, &mut |msg| old.at(0, msg));
+            // A phrase that was asked for but has not started is asked for again below, on the
+            // newcomer's clock. Otherwise a request made just before the unit connects is lost:
+            // on Windows the MIDI port opens after the first audio blocks, which dropped the
+            // start-up phrase (FM1_SPEAK) every time.
+            let waiting = self.speech.waiting();
             self.speech.stop(&mut |_, msg| old.at(0, msg));
+            if let Some(waiting) = waiting {
+                shared.speech.speak.store(speech::SPEAK | waiting as u32, Ordering::Release);
+            }
             self.engine.forget();
             self.audition = None;
             self.kit_note_at = [PAST; 128];
@@ -372,6 +403,12 @@ impl Plugin for Fm1 {
         let ticks_per_ms = ticks_per_sample * self.sample_rate as f64 / 1000.0;
         let block_ms = samples as f64 / self.sample_rate as f64 * 1000.0;
         let horizon = start + ((block_ms + speech::HORIZON_MS) * ticks_per_ms) as u64;
+        if let Some((speak_key, due)) = self.speak_at_start {
+            if self.frames >= due {
+                self.speak_at_start = None;
+                shared.speech.speak.store(speech::SPEAK | speak_key as u32, Ordering::Release);
+            }
+        }
         let spoke =
             self.speech.block(&shared.speech, now, horizon, ticks_per_ms, &mut |when, msg| sinks.at(when, msg));
         if spoke.started {
@@ -421,15 +458,50 @@ impl Plugin for Fm1 {
                 if let Some(name) = self.params.name_bytes() {
                     self.name = name;
                 }
-                let want = self.params.edit_buffer(&self.name);
+                let mut want = self.params.edit_buffer(&self.name);
+                // LFO sync: the speed whose cycle is the chosen note length at this tempo. Only
+                // FM-1+VA's LFO follows a speed; the stock firmware's is fixed.
+                if let Some(period) = beat::period(self.params.lfo_sync.value()).filter(|_| va) {
+                    want[dx7::global::LFS] = beat::lfo_speed(tempo, period, synth::lfo_hz);
+                }
                 self.engine.sync_voice(&want, key, 0, &mut send);
                 if va {
                     self.engine.sync_lfo(&want, key, 0, &mut send);
                 }
             }
+
+            // Beat-linked volume and filter moves are sent every few milliseconds within the
+            // block, and early by how slowly the unit answers, so that they land on the beat.
+            // The built-in synth answers at once.
+            let step = ((self.sample_rate * 0.005) as usize).max(1);
+            let rate = self.sample_rate as f64;
+            // The beat `ahead` seconds after a moment `offset` samples into the block.
+            let position = |offset: usize, ahead: f64| beats + (offset as f64 / rate + ahead) * tempo / 60.0;
+            let (duck, gate) = (self.params.duck_rate.value(), self.params.gate.value());
+            let duck_depth = self.params.duck_depth.value() as f64 / 100.0;
+            let duck_release = self.params.duck_release.value() as f64 / 100.0;
+            let gate_depth = self.params.gate_depth.value() as f64 / 100.0;
+            // The gain to ask of a control that answers as `response` does: the duck's fall is
+            // timed by its slew, the gate's edges are centred on theirs. See `beat`.
+            let gain = |offset: usize, response: beat::Response| {
+                let response = if hardware { response } else { beat::Response::IMMEDIATE };
+                let duck_at = position(offset, response.dead_ms / 1000.0);
+                beat::duck_gain(duck_at, duck, duck_depth, duck_release, tempo, response.slew_s)
+                    * beat::gate_gain(position(offset, response.edge_lead()), gate, gate_depth)
+            };
+            let moving = beat::period(duck).is_some() || gate > 0;
+
             // On one shared channel CC 7 would be the reverb mix, so volume needs two channels.
             if va && key != fx {
-                self.engine.sync_volume(self.params.volume.value() as u8, key, &mut send);
+                let volume = self.params.volume.value() as u8;
+                if moving {
+                    for offset in (0..samples as usize).step_by(step) {
+                        let value = beat::volume_value(volume, gain(offset, beat::Response::VOLUME));
+                        self.engine.sync_volume_at(value, key, offset as u32, &mut send);
+                    }
+                } else {
+                    self.engine.sync_volume(volume, key, &mut send);
+                }
             }
             let control_fx = self.params.control_fx.value();
             if control_fx && !self.fx_controlled {
@@ -437,7 +509,29 @@ impl Plugin for Fm1 {
             }
             self.fx_controlled = control_fx;
             if control_fx {
-                self.engine.sync_fx(&self.params.fx_values(), fx, &mut send);
+                let mut values = self.params.fx_values();
+                if let Some(period) = beat::period(self.params.delay_sync.value()) {
+                    values[FX_DELAY_RATE] = beat::delay_rate(tempo, period);
+                }
+                // The stock firmware has no master volume: there the duck and the gate move the
+                // distortion's Level, if the distortion is on as an output trim.
+                if !va && moving && values[FX_DIST_ON] != 0 {
+                    let level = values[FX_DIST_LEVEL];
+                    for offset in (0..samples as usize).step_by(step) {
+                        values[FX_DIST_LEVEL] = beat::trim_value(level, gain(offset, beat::Response::TRIM));
+                        self.engine.sync_fx_at(FX_DIST_LEVEL, values[FX_DIST_LEVEL], fx, offset as u32, &mut send);
+                    }
+                }
+                let pump = self.params.pump_rate.value();
+                if beat::period(pump).is_some() && values[FX_FILTER_ON] != 0 {
+                    let (base, depth) = (values[FX_CUTOFF], self.params.pump_depth.value() as f64);
+                    for offset in (0..samples as usize).step_by(step) {
+                        let lead = if hardware { beat::Response::CUTOFF.dead_ms / 1000.0 } else { 0.0 };
+                        values[FX_CUTOFF] = beat::pump_cutoff(position(offset, lead), pump, base, depth, duck_release);
+                        self.engine.sync_fx_at(FX_CUTOFF, values[FX_CUTOFF], fx, offset as u32, &mut send);
+                    }
+                }
+                self.engine.sync_fx(&values, fx, &mut send);
             }
         }
 
@@ -595,6 +689,17 @@ mod tests {
     struct Host {
         events: VecDeque<PluginNoteEvent<Fm1>>,
         latency: Cell<u32>,
+        transport: Transport,
+    }
+
+    /// A stopped transport with no tempo. Its position fields are private to nih-plug, so the
+    /// tests set `tempo` and let the plugin count the beats itself, as it does with a stopped host.
+    fn stopped_transport() -> Transport {
+        // SAFETY: every field of Transport is a bool, a number or an Option of those, for all of
+        // which the all-zero bit pattern is a valid value.
+        let mut transport: Transport = unsafe { std::mem::zeroed() };
+        (transport.sample_rate, transport.tempo, transport.playing) = (SR, None, false);
+        transport
     }
 
     impl ProcessContext<Fm1> for Host {
@@ -604,7 +709,7 @@ mod tests {
         fn execute_background(&self, _task: ()) {}
         fn execute_gui(&self, _task: ()) {}
         fn transport(&self) -> &Transport {
-            unimplemented!("the plugin does not read the transport")
+            &self.transport
         }
         fn next_event(&mut self) -> Option<PluginNoteEvent<Fm1>> {
             self.events.pop_front()
@@ -618,6 +723,8 @@ mod tests {
 
     struct Rig {
         plugin: Fm1,
+        /// Parameter starting values carried across `set`: see `params::Setup::start`.
+        start: Vec<(&'static str, i32)>,
         sent: midi_out::Sent,
         host: Host,
     }
@@ -648,7 +755,8 @@ mod tests {
             let (out, sent) = MidiOut::detached(link);
             plugin.out = Some(out);
             plugin.configure(SR, realtime);
-            let mut rig = Rig { plugin, sent, host: Host { events: VecDeque::new(), latency: Cell::new(0) } };
+            let host = Host { events: VecDeque::new(), latency: Cell::new(0), transport: stopped_transport() };
+            let mut rig = Rig { plugin, start: Vec::new(), sent, host };
             rig.set(|setup| setup.sound = sound);
             rig
         }
@@ -662,8 +770,10 @@ mod tests {
                 sound: old.sound_mode(),
                 kit_mode: old.kit_mode.value(),
                 shared: old.shared.clone(),
+                start: self.start.clone(),
             };
             change(&mut setup);
+            self.start = setup.start.clone();
             self.plugin.params = Arc::new(Fm1Params::new(setup));
         }
 
@@ -892,5 +1002,169 @@ mod tests {
         let note = rig.run(0.3);
         assert!((pitch(&note[4410..]) - 440.0).abs() < 3.0, "{}", pitch(&note[4410..]));
         assert!(rig.sent.take().is_empty());
+    }
+
+    #[test]
+    fn a_phrase_asked_for_before_the_unit_connects_is_still_spoken() {
+        if speech::app_dir().is_none() {
+            eprintln!("workbench speech engine not present; skipped");
+            return;
+        }
+        // As at start-up on Windows: the first blocks run before the MIDI port has opened.
+        let mut rig = Rig::new(Sound::Auto, true, false);
+        let shared = rig.plugin.params.shared.speech.clone();
+        rig.plugin.speech.connect(&shared);
+        let settings = speech::Settings { text: "Hello there.".into(), ..speech::Settings::default() };
+        let key = settings.key;
+        let asked = std::time::Instant::now();
+        rig.plugin.params.request_speech(settings);
+        shared.speak.store(speech::SPEAK | key as u32, Ordering::Release);
+        rig.block(vec![]);
+        if shared.phrase(key).is_some() {
+            eprintln!("the phrase compiled before the first block; nothing was waiting; skipped");
+            return;
+        }
+        assert_eq!(rig.plugin.speech.waiting(), Some(key));
+        let link = rig.plugin.params.shared.link.clone();
+        link.connected.store(true, Ordering::Relaxed);
+        link.generation.fetch_add(1, Ordering::Relaxed);
+        rig.block(vec![]);
+        assert_eq!(rig.plugin.speech.waiting(), Some(key), "the request survives the hand-over");
+        while shared.phrase(key).is_none() {
+            assert!(asked.elapsed() < std::time::Duration::from_secs(60), "{:?}", shared.status());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            // A waiting phrase is forgotten after two seconds, and on a slow machine the engine
+            // takes longer than that to start: ask again, as a second press of Speak would.
+            if rig.plugin.speech.waiting().is_none() {
+                shared.speak.store(speech::SPEAK | key as u32, Ordering::Release);
+            }
+            rig.block(vec![]);
+        }
+        rig.run(0.3);
+        let sent = rig.sent.take();
+        assert!(sent.iter().any(|(_, msg)| msg.data().first() == Some(&0x90)), "the unit gets the phrase's notes");
+    }
+
+    /// A rig with the unit connected, at 120 BPM with the transport stopped (the plugin counts
+    /// the beats itself), starting from the given parameter values.
+    fn beat_rig(start: &[(&'static str, i32)]) -> Rig {
+        let mut rig = Rig::new(Sound::Auto, true, true);
+        rig.host.transport.tempo = Some(120.0);
+        rig.set(|setup| setup.start = start.to_vec());
+        rig
+    }
+
+    /// The values of one controller on one channel, in the order sent.
+    fn controller(sent: &[(u64, Msg)], channel: u8, cc: u8) -> Vec<u8> {
+        sent.iter().filter(|(_, m)| m.data()[..2] == [0xB0 | channel, cc]).map(|(_, m)| m.data()[2]).collect()
+    }
+
+    #[test]
+    fn nothing_beat_linked_is_sent_by_default() {
+        let mut rig = beat_rig(&[("fw_va", 1), ("fx_control", 1)]);
+        rig.run(1.0);
+        let sent = rig.sent.take();
+        assert_eq!(controller(&sent, 0, 7), [100], "the volume once, and no more");
+        assert_eq!(controller(&sent, 1, 10), [50], "the delay rate as set");
+        assert_eq!(controller(&sent, 1, 2), [107]);
+    }
+
+    #[test]
+    fn the_duck_dips_the_master_volume_on_every_beat_and_ahead_of_it() {
+        // FM-1+VA, a full-depth duck every quarter note: beats at 0, 0.5 and 1.0 s.
+        let mut rig = beat_rig(&[("fw_va", 1), ("duck_rate", 3), ("duck_depth", 100), ("duck_release", 50)]);
+        rig.run(1.1);
+        let sent = rig.sent.take();
+        let values = controller(&sent, 0, 7);
+        assert!(values.len() > 60, "moved every few milliseconds: {} values", values.len());
+        assert_eq!(*values.iter().max().unwrap(), 100, "back to the set volume between beats");
+        assert!(*values.iter().min().unwrap() <= 2, "fully down on the beat: {values:?}");
+        // Three dips: a new one starts each time the volume drops by more than half at once.
+        let dips = values.windows(2).filter(|pair| pair[1] + 50 < pair[0]).count();
+        assert_eq!(dips, 2, "the falls into the beats at 0.5 and 1.0 s (the run starts inside the first)");
+        // (Message times are not compared here: with the unit connected they come from the wall
+        // clock, and this rig runs its blocks faster than real time. The sender sorts by time.)
+
+        // The fall into the beat at 0.5 s (sample 22050) is sent 165 ms early: 40 ms before the
+        // unit starts to move and 125 ms for it to cross its range. That is sample 14774.
+        let mut rig = beat_rig(&[("fw_va", 1), ("duck_rate", 3), ("duck_depth", 100), ("duck_release", 50)]);
+        let mut last = 100;
+        let mut falls = (0..100).filter(|_| {
+            rig.block(vec![]);
+            let values = controller(&rig.sent.take(), 0, 7);
+            let before = last;
+            last = values.last().copied().unwrap_or(last);
+            values.first().is_some_and(|&v| v + 50 < before) || values.windows(2).any(|pair| pair[1] + 50 < pair[0])
+        });
+        // The first block starts inside the duck of beat 0; the next fall is the one into 0.5 s.
+        let fall = falls.find(|&block| block > 10);
+        assert_eq!(fall, Some(14774 / BLOCK), "the beat itself is in block {}", 22050 / BLOCK);
+    }
+
+    #[test]
+    fn the_gate_chops_the_volume_in_its_pattern() {
+        let mut rig = beat_rig(&[("fw_va", 1), ("gate", 1), ("gate_depth", 100)]); // eighths
+        rig.run(2.0); // one bar at 120 BPM
+        let values = controller(&rig.sent.take(), 0, 7);
+        assert!(values.iter().all(|&v| v == 0 || v == 100), "open or shut: {values:?}");
+        let opens = values.windows(2).filter(|pair| pair[0] == 0 && pair[1] == 100).count();
+        assert!((7..=8).contains(&opens), "eight eighths in the bar: {opens} openings");
+    }
+
+    #[test]
+    fn stock_firmware_ducks_with_the_distortion_trim_and_only_if_it_is_on() {
+        let start = [("fx_control", 1), ("dst_on", 1), ("dst_level", 100), ("duck_rate", 3), ("duck_depth", 100)];
+        let mut rig = beat_rig(&start);
+        rig.run(1.0);
+        let sent = rig.sent.take();
+        let level = controller(&sent, 1, 15);
+        assert!(level.len() > 40 && level.contains(&100) && level.contains(&0), "{level:?}");
+        assert!(controller(&sent, 0, 7).is_empty(), "no master volume on stock firmware");
+        // Without the distortion on there is nothing to duck with: the Level is sent once, as set.
+        let mut rig = beat_rig(&[("fx_control", 1), ("dst_level", 100), ("duck_rate", 3), ("duck_depth", 100)]);
+        rig.run(1.0);
+        assert_eq!(controller(&rig.sent.take(), 1, 15), [100]);
+    }
+
+    #[test]
+    fn the_filter_pump_closes_the_cutoff_on_the_beat_when_the_filter_is_on() {
+        let start = [("fx_control", 1), ("flt_on", 1), ("flt_cut", 90), ("pump_rate", 3), ("pump_depth", 40)];
+        let mut rig = beat_rig(&start);
+        rig.run(1.0);
+        let cutoff = controller(&rig.sent.take(), 1, 2);
+        assert_eq!((*cutoff.iter().min().unwrap(), *cutoff.iter().max().unwrap()), (50, 90), "{cutoff:?}");
+        // Filter off: the cutoff is left alone.
+        let mut rig = beat_rig(&[("fx_control", 1), ("flt_cut", 90), ("pump_rate", 3)]);
+        rig.run(1.0);
+        assert_eq!(controller(&rig.sent.take(), 1, 2), [90]);
+    }
+
+    #[test]
+    fn delay_sync_sets_the_rate_for_the_tempo_and_follows_it() {
+        let mut rig = beat_rig(&[("fx_control", 1), ("delay_sync", 3)]); // a quarter note
+        rig.run(0.2);
+        assert_eq!(controller(&rig.sent.take(), 1, 10), [43], "500 ms at 120 BPM");
+        rig.host.transport.tempo = Some(100.0);
+        rig.run(0.2);
+        assert_eq!(controller(&rig.sent.take(), 1, 10), [29], "600 ms at 100 BPM");
+    }
+
+    #[test]
+    fn lfo_sync_sets_the_speed_for_the_tempo_on_fm1_va_only() {
+        let lfo_speed = |sent: &[(u64, Msg)]| -> Vec<u8> {
+            let change = dx7::param_change(0, dx7::global::LFS, 0);
+            sent.iter().filter(|(_, m)| m.len == 7 && m.data()[..5] == change[..5]).map(|(_, m)| m.data()[5]).collect()
+        };
+        let want = beat::lfo_speed(120.0, 1.0, synth::lfo_hz);
+        assert!((synth::lfo_hz(want) / 2.0).ln().abs() < 0.12, "speed {want} is {} Hz, for 2 Hz", synth::lfo_hz(want));
+        let mut rig = beat_rig(&[("fw_va", 1), ("lfo_sync", 3)]);
+        rig.run(0.2);
+        let sent = rig.sent.take();
+        assert_eq!(lfo_speed(&sent), [want]);
+        assert!(!controller(&sent, 0, 76).is_empty(), "and as the controller FM-1+VA's LFO follows");
+        // Stock firmware: its LFO is fixed, so the voice's own speed is sent unchanged.
+        let mut rig = beat_rig(&[("lfo_sync", 3)]);
+        rig.run(0.2);
+        assert_eq!(lfo_speed(&rig.sent.take()), [35]);
     }
 }

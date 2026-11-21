@@ -7,8 +7,17 @@ import json, subprocess, time
 import numpy as np, mido
 from scipy.signal import hilbert
 import dx7
-from fm1 import out_port, recording, SR
-from test_soft_parity import software, onset
+from fm1 import out_port, recording, silence, SR
+import test_soft_parity as P
+from test_soft_parity import software
+
+P.NOTE = 69                                 # software() renders the helper's note; the unit is played A4 below
+
+
+def onset(x):
+    """First sample of the note. The helper's onset() is good to 10 ms, and the pitch of the silence it leaves in
+    front reads as garbage, which glide() then took for the start of the glide."""
+    return int(np.argmax(np.abs(x) > 0.1 * np.abs(x).max()))
 
 
 def voice(start, target, rate):
@@ -38,6 +47,7 @@ if __name__ == '__main__':
         for c in (0, 4, 8, 12, 16, 20): o.send(mido.Message('control_change', channel=1, control=c, value=0))
         for start, target, rate in [(40, 50, 99), (40, 50, 90), (40, 50, 80), (40, 50, 70), (45, 50, 85), (50, 55, 85), (50, 44, 85)]:
             d = dx7.vced_list(voice(start, target, rate))[:155] + [63]
+            silence(o)
             for p in list(range(145)) + [155]:
                 o.send(mido.Message('sysex', data=[0x43, 0x10, (p >> 7) & 3, p & 127, d[p]]))
             time.sleep(0.05)

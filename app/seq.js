@@ -121,8 +121,46 @@ const Seq = (() => {
     return { name: String(k.name ?? 'Imported kit').slice(0, 40), tracks };
   }
 
+  /* ---------- MIDI clock (clock.js) ---------- */
+  // sync: 'off'. 'play': pulses, Start and Stop go out while the drums play. 'always': the pulses never stop, and the
+  // drums start on one. 'follow': the tempo, the beat, Start and Stop come from the clock on the In port (app.js
+  // hands its messages to clockIn). The clock goes to an instrument, not to the Software FM-1.
+  let sync = 'off';
+  const follower = Clock.follower(), clk = { next: 0, on: false };
+  let resumeState = null;
+  play.history = []; play.resumePulse = null;
+  const following = () => sync === 'follow';
+  const hardware = () => !!Engine.out && !Engine.out.isSoft;
+  const tempo = () => following() && follower.heard() ? follower.bpm() : P.bpm;
+  function clockOut(horizon) {
+    if (!clk.on) return;
+    const send = hardware();                                     // (not sent, the pulses still move on in time)
+    for (const t of Clock.due(clk, P.bpm, horizon)) if (send) Engine.send([Clock.PULSE], t);
+  }
+  const clockProducer = { schedule: clockOut };
+  function setSync(mode) {
+    if (play.on) stop();
+    sync = ['play', 'always', 'follow'].includes(mode) ? mode : 'off';
+    Engine.producers.delete(clockProducer); clk.on = false;
+    if (sync === 'always') { clk.on = true; clk.next = Engine.now() + 20; Engine.start(clockProducer); }
+    try { localStorage.setItem('fm1.sync', sync); } catch {}
+    $('seqSync').value = sync; ui.bpm.disabled = following();
+    Bus.dispatchEvent(new CustomEvent('tempo'));
+  }
+  function clockIn(status, t) {
+    if (!following()) return;
+    if (status === Clock.PULSE) {
+      follower.pulse(t);
+      const resumed = play.resumePulse != null;
+      if (resumed) { play.pulse = follower.n + play.resumePulse; play.resumePulse = null; }
+      if (play.on && (!play.k || resumed)) producer.schedule(Engine.now() + 120);    // the first step is this pulse: plan it now, not at the Engine's next tick
+    } else if (status === Clock.START) { follower.start(Engine.now()); stop(); start(true); }
+    else if (status === Clock.CONTINUE) resume();
+    else if (status === Clock.STOP) { follower.stop(); stop(true); }
+  }
+
   /* ---------- scheduling ---------- */
-  const stepMs = () => 60000 / P.bpm * (RATES[P.rate] || 0.25);
+  const stepMs = () => 60000 / tempo() * (RATES[P.rate] || 0.25);
   function pickVoice(tr, ti) {
     if (!tr.voices.length) return null;
     if (P.glitch && Math.random() * 100 < P.glitch) {
@@ -152,6 +190,7 @@ const Seq = (() => {
     play.base = k; play.cyc = [];
   }
   function genStep(k, tBase) {
+    if (following()) play.history.push({ t: tBase, k, base: play.base, chainPos: play.chainPos, pattern: P, cyc: play.cyc.slice(), pulse: play.pulse });
     if (k > play.base && k - play.base >= P.len && chain().on) advanceChain(k);
     const kp = k - play.base;                                  // step within the current pattern
     const sd = stepMs(), t0 = tBase + (kp % 2 ? P.swing / 100 * sd : 0);
@@ -179,7 +218,14 @@ const Seq = (() => {
   const producer = {
     schedule(horizon) {
       const sd = stepMs();
-      while (play.next < horizon + 2 * sd + 40) { genStep(play.k, play.next); play.k++; play.next += sd; }
+      if (sync === 'play') clockOut(horizon);
+      if (following()) {
+        // Each step is on its pulse of the clock that comes in (a 1/16 every six), as far ahead as the pulses foretell.
+        const pp = Clock.PPQ * (RATES[P.rate] || 0.25);
+        while (play.resumePulse == null && follower.heard() && follower.at(play.pulse) < horizon + sd / 2 + 40) {
+          genStep(play.k, follower.at(play.pulse)); play.k++; play.pulse += pp; play.next = follower.at(play.pulse);
+        }
+      } else while (play.next < horizon + 2 * sd + 40) { genStep(play.k, play.next); play.k++; play.next += sd; }
       play.pending.sort((a, b) => a.t - b.t);
       let n = 0;
       while (n < play.pending.length && play.pending[n].t < horizon) n++;
@@ -188,22 +234,57 @@ const Seq = (() => {
         if (h.cc != null) cc(h.cc, h.v, t);
         else { Engine.hit(h.vced, h.note, h.vel, t, h.gate); play.flashes.push({ t, ti: h.ti }); }
       }
+      play.history = play.history.filter(s => s.t > Engine.now());
     },
   };
-  function start() {
+  // fromClock: a Start came in, and the pattern's first step is the first pulse after it.
+  function start(fromClock = false) {
     if (play.on) return;
+    resumeState = null;
     Bus.dispatchEvent(new CustomEvent('stopall', { detail: 'seq' }));
     const ch = chain();
     if (ch.on && ch.slots.length) { const first = load(ch.slots[0]); if (first) { P = first; refreshControls(); buildGrid(); buildInspector(); buildPads(); } }
-    Object.assign(play, { on: true, k: 0, base: 0, chainPos: 0, next: Engine.now() + 60, pending: [], marks: [], cyc: [], flashes: [] });
+    Object.assign(play, { on: true, k: 0, base: 0, chainPos: 0, next: Engine.now() + 60, pending: [], marks: [], cyc: [], flashes: [], history: [], resumePulse: null });
+    if (following()) {
+      // With the clock running, Play starts on its next beat; with none, on the first pulse that comes.
+      const running = !fromClock && follower.alive(Engine.now());
+      if (!fromClock && !running) follower.start(Engine.now());
+      play.pulse = running ? follower.beatAfter(Engine.now() + 60) : 0;
+      play.next = Infinity;
+    } else if (sync === 'always') play.next = Clock.pulseAfter(clk, P.bpm, Engine.now() + 60);
+    else if (sync === 'play') { clk.on = true; clk.next = play.next; }
+    if (clk.on && hardware()) Engine.send([Clock.START], play.next - 1);
     Engine.start(producer); ui.play.textContent = '■ Stop'; ui.play.classList.add('on');
     requestAnimationFrame(frame);
   }
-  function stop() {
-    if (!play.on) return;
+  // Stop saves the first step that has not reached the clock yet, rather than the lookahead planner's later step.
+  // Its pattern and voice-cycle state undo a chain change planned ahead of what was heard.
+  function stop(forContinue = false) {
+    if (!play.on) { if (!forContinue) resumeState = null; return; }
+    if (forContinue && following()) {
+      const s = play.history.find(s => s.t > Engine.now()) || { k: play.k, base: play.base, chainPos: play.chainPos, pattern: P, cyc: play.cyc.slice(), pulse: play.pulse };
+      resumeState = { ...s, remaining: Math.max(0, s.pulse - (follower.n + 1)) };
+      P = s.pattern; Object.assign(play, { k: s.k, base: s.base, chainPos: s.chainPos, cyc: s.cyc });
+      refreshControls(); buildGrid(); buildInspector(); buildPads();
+    } else resumeState = null;
     play.on = false; play.pending = [];
+    play.history = []; play.resumePulse = null;
     Engine.stop(producer); ui.play.textContent = '▶ Play'; ui.play.classList.remove('on');
+    if (clk.on && hardware()) Engine.send([Clock.STOP]);
+    if (sync === 'play') clk.on = false;
     document.querySelectorAll('.cell.now').forEach(c => c.classList.remove('now'));
+  }
+  function resume() {
+    if (play.on) return;
+    follower.cont(true);
+    if (!resumeState) { start(true); return; }
+    const s = resumeState; resumeState = null;
+    Bus.dispatchEvent(new CustomEvent('stopall', { detail: 'seq' }));
+    P = s.pattern;
+    Object.assign(play, { on: true, k: s.k, base: s.base, chainPos: s.chainPos, cyc: s.cyc, next: Infinity,
+      pending: [], marks: [], flashes: [], history: [], resumePulse: s.remaining });
+    Engine.start(producer); ui.play.textContent = '■ Stop'; ui.play.classList.add('on');
+    requestAnimationFrame(frame);
   }
   function frame() {
     if (!play.on) return;
@@ -217,7 +298,8 @@ const Seq = (() => {
       P.tracks.forEach((tr, ti) => { const c = ui.cells[ti] && ui.cells[ti][m.k % tr.len]; if (c) c.classList.add('now'); });
       const f = ui.fxCells[m.k % P.fx.len]; if (f) f.classList.add('now');
       const ch = chain();
-      ui.stat.textContent = (ch.on && ch.slots.length ? `chain ${play.chainPos + 1}/${ch.slots.length} (slot ${ch.slots[play.chainPos]}) · ` : '') +
+      ui.stat.textContent = (following() ? `following ${follower.bpm().toFixed(1)} · ` : '') +
+        (ch.on && ch.slots.length ? `chain ${play.chainPos + 1}/${ch.slots.length} (slot ${ch.slots[play.chainPos]}) · ` : '') +
         `step ${m.k % P.len + 1}/${P.len} · voice switches ${Engine.stats.switches}`;
     }
     requestAnimationFrame(frame);
@@ -551,6 +633,21 @@ const Seq = (() => {
     save(); buildGrid(); buildInspector(); buildPads();
     log(`Loaded kit ${kit.name}: ` + kit.tracks.map(t => `${t.name}=${t.voices[0].name}`).join(', '), 'ok');
   }
+  // FM-1+VA's 8-Bit engine: its twelve drums are on twelve keys (unit.js), and they are the unit's own, so a track
+  // only has to play its key. Twelve tracks, named as the unit names its drums; the steps of the tracks there are
+  // kept. Each has a silent voice, which is what the Software FM-1 plays: the kit is the unit's.
+  function chipKit() {
+    const silent = DX7.initVoice('8-BIT'); silent.ops.forEach(o => { o.OL = 0; });
+    const vced = DX7.toVced(silent);
+    P.tracks = Unit.drumTracks().map(([name, key], i) => {
+      const tr = P.tracks[i] || { len: 16, mode: 'fixed', mute: false, solo: false, ratPitch: 0, plock: -1, steps: Array.from({ length: MAX }, newStep) };
+      return { ...tr, name, role: 'perc', note: key, gate: 60, mode: 'fixed', plock: -1, voices: [{ name: '8-BIT', vced: Array.from(vced), macros: {} }] };
+    });
+    active = Math.min(active, P.tracks.length - 1);
+    Object.keys(selVoice).forEach(k => delete selVoice[k]);
+    save(); buildGrid(); buildInspector(); buildPads();
+    log('8-Bit kit: twelve tracks on the keys F0 to E1.' + (Engine.unit === '8bit' ? '' : ' Switch the unit\'s engine to 8-Bit under Play to hear it.'), 'ok');
+  }
   function kitFromPattern(name) {
     return { name, tracks: P.tracks.filter(t => t.voices.length).map(t => ({ name: t.name, role: t.role, note: t.note, gate: t.gate, mode: t.mode,
       voices: t.voices.map(v => ({ name: v.name, vced: Array.from(v.vced), macros: v.macros || {}, measured: v.measured })) })) };
@@ -563,6 +660,7 @@ const Seq = (() => {
     ui.kitSel = $('kitSel'); ui.pads = $('pads');
     $('kitLoad').onclick = () => { const k = selectedKit(); if (k) applyKit(k); };
     ui.kitSel.ondblclick = $('kitLoad').onclick;
+    $('kitChip').onclick = chipKit;
     $('kitSave').onclick = () => {
       const name = (prompt('Name for this kit:', 'My kit ' + (userKits().length + 1)) || '').trim(); if (!name) return;
       const ks = userKits().filter(k => k.name !== name); ks.push(kitFromPattern(name)); saveUserKits(ks);
@@ -631,6 +729,27 @@ const Seq = (() => {
       try { P = normalize(JSON.parse(await f.text())); active = 0; save(); refreshControls(); buildGrid(); buildInspector(); log('Pattern imported', 'ok'); }
       catch (err) { log('Not a pattern file: ' + err.message, 'err'); }
     };
+    // track tools (patgen.js): on the active track, within its length; Undo takes the last one back
+    Play.SCALES.forEach(([id, label]) => $('ptScale').add(new Option(label, id)));
+    $('ptScale').value = 'pentam';
+    for (const id of ['ptDensity', 'ptAmount']) { const show = () => { $(id + 'Lbl').textContent = $(id).value + '%'; }; $(id).addEventListener('input', show); show(); }
+    const dice = () => PatGen.rng((Math.random() * 4294967296) >>> 0);
+    let undo = null;
+    const tool = (what, make) => {
+      const tr = P.tracks[active]; if (!tr) return;
+      undo = { tr, steps: tr.steps };
+      tr.steps = make(tr); save(); buildGrid(); $('ptUndo').disabled = false;
+      log(`${what}: ${tr.name}`);
+    };
+    $('ptAcid').onclick = () => tool('Acid line', tr => PatGen.acid(tr.len, { scale: Play.SCALES.find(s => s[0] === $('ptScale').value)[2], density: +$('ptDensity').value }, dice()).concat(tr.steps.slice(tr.len)));
+    $('ptDice').onclick = () => tool('Dice', tr => PatGen.dice(tr.steps, tr.len, +$('ptAmount').value, dice()));
+    $('ptReverse').onclick = () => tool('Turned round', tr => PatGen.reverse(tr.steps, tr.len));
+    $('ptLeft').onclick = () => tool('A step earlier', tr => PatGen.shift(tr.steps, tr.len, -1));
+    $('ptRight').onclick = () => tool('A step later', tr => PatGen.shift(tr.steps, tr.len, 1));
+    $('ptUndo').onclick = () => { if (!undo) return; undo.tr.steps = undo.steps; undo = null; $('ptUndo').disabled = true; save(); buildGrid(); };
+    $('seqSync').onchange = e => setSync(e.target.value);
+    let stored = 'off'; try { stored = localStorage.getItem('fm1.sync') || 'off'; } catch {}
+    setSync(stored);
     Bus.addEventListener('addvoice', e => { if (S.tab === 'drums') addVoice(e.detail); });
     Bus.addEventListener('transport', e => { if (e.detail === 'drums') play.on ? stop() : start(); });
     Bus.addEventListener('stopall', e => { if (e.detail !== 'seq') stop(); });
@@ -649,5 +768,19 @@ const Seq = (() => {
     return cands[0];
   }
   const voiceVced = v => DrumMacros.vcedOf(v);
-  return { start, stop, trackForGm, voiceVced, get pattern() { return P; }, isPlaying: () => play.on };
+  // The track that plays a band's drum (band.js): from the factory kit of original drum voices when it is there, else
+  // from the pattern's own tracks. Cymbals are the open hat (or a cymbal track).
+  function bandTrack(role) {
+    const kit = factoryKits.find(k => k.name === 'vrc104a') || factoryKits[0];
+    const c = (kit ? kit.tracks : []).concat(P.tracks).filter(t => t.voices.length && t.role === (role === 'cymbal' ? 'hat' : role));
+    if (!c.length) return null;
+    const open = t => /open|crash|cym/i.test(t.name);
+    const tr = role === 'cymbal' ? c.find(open) || c[c.length - 1] : role === 'hat' ? c.find(t => !open(t)) || c[0] : c[0];
+    return { name: tr.name, note: tr.note, gate: tr.gate, voices: [{ name: tr.voices[0].name, vced: Array.from(voiceVced(tr.voices[0])) }] };
+  }
+  // A time on the beat, for the arpeggiator (play.js): a beat of the clock that is followed, else when the pattern's
+  // first step was played at this tempo while the drums play, else null.
+  const grid = () => following() && follower.heard() ? follower.at(0)
+    : play.on && Number.isFinite(play.next) ? play.next - (play.k - play.base) * stepMs() : null;
+  return { start, stop, trackForGm, bandTrack, voiceVced, get pattern() { return P; }, isPlaying: () => play.on, grid, tempo, following, clockIn, setSync };
 })();

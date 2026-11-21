@@ -35,16 +35,18 @@ class Fm1Midi(context: Context, private val onStatus: (String?) -> Unit, private
     val clock: () -> Double = { System.nanoTime() / 1e6 }
     val engine = Engine(clock) { bytes, at -> sendNow(bytes, at) }.apply { connected = false; sendAhead = 20.0 }
 
-    /** Where the Engine's MIDI goes: AUTO = the FM-1 when it is connected, otherwise the Software FM-1. */
-    enum class Output { AUTO, HARDWARE, SOFTWARE }
+    /** Where the Engine's MIDI goes: AUTO = the FM-1 when it is connected, otherwise the Software FM-1.
+     *  FMX = several Software FM-1 engines in stereo, as many as the device renders (core/Fmx.kt). */
+    enum class Output { AUTO, HARDWARE, SOFTWARE, FMX }
     @Volatile var output = Output.AUTO
         set(v) { field = v; updateRoute() }
-    val soft by lazy { com.fm1.workbench.audio.SoftFm1Output(clock) }
-    val usingSoft get() = output == Output.SOFTWARE || (output == Output.AUTO && inPort == null)
+    val soft by lazy { com.fm1.workbench.audio.SoftFm1Output(clock, engine::played) }
+    val usingSoft get() = output == Output.SOFTWARE || output == Output.FMX || (output == Output.AUTO && inPort == null)
     private fun updateRoute() {
+        engine.softwareOutput = usingSoft
         engine.forgetDevice()
         engine.connected = usingSoft || inPort != null
-        onStatus(if (usingSoft) "Software FM-1" else deviceName)
+        onStatus(if (output == Output.FMX) "FMX (Software FM-1s)" else if (usingSoft) "Software FM-1" else deviceName)
     }
 
     private val buf = ByteArray(1024)
@@ -120,7 +122,7 @@ class Fm1Midi(context: Context, private val onStatus: (String?) -> Unit, private
             inPort = d.openInputPort(0)                // the port we write TO the FM-1
             outPort = if (info.outputPortCount > 0) d.openOutputPort(0) else null
             outPort?.connect(object : MidiReceiver() {
-                override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) = parseIncoming(msg, offset, count)
+                override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) = parseIncoming(msg, offset, count, timestamp)
             })
             deviceName = label(info)
             Log.i(TAG, "connected: in=${inPort != null} out=${outPort != null}")
@@ -135,12 +137,17 @@ class Fm1Midi(context: Context, private val onStatus: (String?) -> Unit, private
         updateRoute()
     }
 
+    /** MIDI clock from the FM-1 (FM-1+VA with Clock Out on): a pulse, Start, Continue or Stop, and when it arrived
+     *  (ms, the engine's clock). */
+    @Volatile var onClock: ((status: Int, t: Double) -> Unit)? = null
     private var running_status = 0
-    private fun parseIncoming(m: ByteArray, off: Int, count: Int) {
+    private fun parseIncoming(m: ByteArray, off: Int, count: Int, timestamp: Long = 0L) {
+        val at = if (timestamp > 0) timestamp / 1e6 else clock()
         var i = off
         val end = off + count
         while (i < end) {
             var b = m[i].toInt() and 0xFF
+            if (b >= 0xF8) { onClock?.invoke(b, at); i++; continue }      // real-time: it comes between other messages and ends none
             if (b and 0x80 != 0) { running_status = b; i++; if (b >= 0xF0) continue } else b = running_status
             val type = b and 0xF0
             if ((type == 0x90 || type == 0x80) && i + 1 < end) {

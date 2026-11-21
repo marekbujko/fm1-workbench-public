@@ -18,6 +18,12 @@ import numpy as np
 from pedalboard import load_plugin
 
 BUNDLE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / "target" / "bundled" / "FM-1 Controller.vst3")
+# Windows: pedalboard cannot scan the bundle folder ("unsupported plugin format or scan failure"), but
+# loads the module inside it. Loading takes about a minute there: the host adds 2,080 MIDI-controller
+# parameters and pedalboard probes every one.
+inner = Path(BUNDLE) / "Contents" / "x86_64-win" / Path(BUNDLE).name
+if sys.platform == "win32" and inner.is_file():
+    BUNDLE = str(inner.resolve())
 plugin = load_plugin(BUNDLE)
 print("loaded:", plugin.name, "| instrument:", plugin.is_instrument, "| parameters:", len(plugin.parameters))
 print("sound param:", plugin.sound, "| valid:", plugin.parameters["sound"].valid_values)

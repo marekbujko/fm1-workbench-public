@@ -14,11 +14,13 @@
     <span id="midiStatus" class="pill off">MIDI: not connected</span>
     <button id="connectBtn">Connect</button>
     <label>Out <select id="outSel"></select></label>
+    <label id="monWrap" class="chk" hidden title="Play the FM-1's audio (its USB input) through this computer's speakers. Use it when nothing else lets you hear the unit: no DAW monitoring its input, nothing in its headphone output. About 20-60 ms late. The browser asks once to use audio input."><input type="checkbox" id="monChk"> Hear FM-1 here</label>
     <label>In <select id="inSel"></select></label>
     <label>Key ch <select id="keyCh"></select></label>
     <label>FX ch <select id="fxCh"></select></label>
-    <label title="Which firmware the FM-1 runs. FM-1+VA (Baud Girl) adds LFO speed and master volume over MIDI; the Software FM-1 follows this too.">Firmware <select id="fwSel">
-      <option value="stock">M-VAVE</option><option value="va">FM-1+VA</option></select></label>
+    <label title="Which firmware the FM-1 runs. M-VAVE V16 moves the effects to CC 70-93 and adds master volume (CC 7) and eight Voices; FM-1+VA (Baud Girl) adds LFO speed and master volume over MIDI. The Software FM-1 follows this too. Melodee FM6 is for the Software FM-1: it plays as the FM6 engine of the Melodee firmware, through one of its three renderers.">Firmware <select id="fwSel">
+      <option value="stock">M-VAVE V15</option><option value="v16">M-VAVE V16</option><option value="va">FM-1+VA</option><option value="fm6">Melodee FM6</option><option value="cz">fm1-cz (CZ)</option><option value="cas">CAS I/O TONE</option></select>
+      <select id="fm6Rend" hidden title="Melodee FM6's renderer (its ENGINE setting), the same voice three ways. MARK I: a DX7-like chip, log-sine and exponent ROMs, the gain in 1/1024 octave, feedback loops on algorithms 4 and 6. OPL: a Yamaha OPL-like chip, coarser: the gain in steps of 0.19 dB, heard on slow fades. MODERN: floating point."><option value="mark1">MARK I</option><option value="opl">OPL</option><option value="modern">MODERN</option></select></label>
     <button id="panicBtn" class="warn" title="Explicit note-off for every key (the FM-1 ignores All Notes Off)">Panic</button>
   </div>
 </header>
@@ -60,6 +62,7 @@
       <button role="tab" data-tab="drums">Drums</button>
       <button role="tab" data-tab="player">Player</button>
       <button role="tab" data-tab="speech">Speech</button>
+      <button role="tab" data-tab="tuning">Tuning</button>
     </nav>
 
     <!-- EDITOR -->
@@ -107,6 +110,44 @@
           </div>
           <div class="row"><span>A</span><input id="morph" type="range" min="0" max="1000" value="0" disabled><span>B</span></div>
         </div>
+        <div class="tool" id="kalimbaTool">
+          <h3>Kalimba</h3>
+          <div class="row wrap">
+            <button id="klMake" title="Put a kalimba in the editor: a tine as the FM-1's own operators make it, on any firmware. Four of them are the tine's fundamental, a twin tuned a little apart that beats against it, and two upper modes that die away faster; two are the pluck. While it is the editor's voice, the settings here reshape it.">Make</button>
+            <label title="What the tine is made of: where its upper modes lie, how long it rings and how bright it is. Steel is a plain bar; the others are starting points, not measurements.">Material <select id="klMaterial"></select></label>
+            <label title="What letting go of a key does: the tine rings on, or a finger damps it">Release <select id="klRelease"></select></label>
+            <button id="klKeys" title="Lay the keys out as a kalimba's tines (Keys: Tines, under Play): the lowest note in the middle, the scale going up by turns to its left and its right. Again: the keys as they were.">Tine keys</button>
+          </div>
+          <div class="row wrap">
+            <label title="What plucks: from a thumb's pad to a fingernail. Harder is brighter, with more of a click; and the harder a key is played, the harder the pluck.">Hardness <input id="klHardness" type="range" min="0" max="100"><b id="klHardnessLbl" class="tag"></b></label>
+            <label title="How long the tine rings: 50 is the material's own, 0 a quarter of it, 100 four times">Decay <input id="klDecay" type="range" min="0" max="100"><b id="klDecayLbl" class="tag"></b></label>
+            <label title="How much faster the upper modes die than the fundamental: low keeps the tine bright as it rings, high leaves a pure tone after the pluck">Tone <input id="klTone" type="range" min="0" max="100"><b id="klToneLbl" class="tag"></b></label>
+            <label title="How far the twin is tuned from the fundamental: the slow beating of a tine. 0: no twin.">Beat <input id="klBeat" type="range" min="0" max="100" step="20"><b id="klBeatLbl" class="tag"></b></label>
+            <label title="An mbira's buzzers: the pluck's rough band rattles on while the tine is loud">Buzz <input id="klBuzz" type="range" min="0" max="100"><b id="klBuzzLbl" class="tag"></b></label>
+          </div>
+        </div>
+        <div class="tool" id="organTool">
+          <h3>Organ</h3>
+          <div class="row wrap">
+            <button id="orMake" title="Put a drawbar organ in the editor: one sine wave a drawbar, on algorithm 32. One FM-1 has six operators, so it plays six drawbars (the six that are furthest out). With FMX as the output, all nine sound: FMX is set to two layered engines and engine B gets the drawbars over six. While it is the editor's voice, the settings here reshape it.">Make</button>
+            <label title="Registrations to start from">Registration <select id="orPreset"></select></label>
+            <label title="A harmonic that is struck with the key and dies away: the note an octave up (2nd) or an octave and a fifth up (3rd), quickly or slowly. As on the organ, it takes the place of the 1' drawbar.">Percussion <select id="orPerc"></select></label>
+            <label title="The LFO to the pitch, a little more each setting. Its speed is the unit's: 5.8 times a second on M-VAVE's firmware, 7 on FM-1+VA.">Vibrato <select id="orVib"></select></label>
+          </div>
+          <div id="orBars" class="row wrap" title="The nine drawbars, as they stand on the organ: how far each is pulled out, 0 to 8 (3 dB a step)"></div>
+          <span id="orNote" class="dim"></span>
+        </div>
+        <div class="tool" id="additiveTool">
+          <h3>Additive</h3>
+          <div class="row wrap">
+            <button id="adMake" title="Put the sound in the editor as sine partials on algorithm 32: six to a voice, each with its own level and envelope. With more than one voice, every note is struck once for each of them (the FM-1 gives each note-on of a key a voice of its own), so two voices are twelve partials and half as many notes at once. The first voice is in the editor; the others are held by the stack. While it is the editor's voice, these settings reshape it.">Make</button>
+            <label title="A wave by its recipe (the levels of its harmonics: a pulse's width is a console's duty cycle), or a recording you choose: one note, dry. Its strongest partials are found, and each one's level followed through the note.">Source <select id="adSource"></select></label>
+            <label class="btn" title="An audio file of one note. It is analysed here, in the page; nothing is uploaded.">Recording…<input id="adFile" type="file" accept="audio/*,.wav,.flac,.mp3,.ogg" hidden></label>
+            <label title="How many voices a note is struck with: six partials each. An FM-1 plays twelve notes at once, so two voices leave six notes and four leave three.">Voices <select id="adVoices"></select></label>
+            <label title="When the key is let go: a partial that was dying away rings on as it was, or is damped. A held partial ends quickly either way.">Key up <select id="adRelease"><option value="ring">Ring</option><option value="damp">Damp</option></select></label>
+          </div>
+          <span id="adNote" class="dim"></span>
+        </div>
       </div>
     </div>
 
@@ -122,6 +163,8 @@
         <label title="Steps before the chain moves to its next slot">Pattern length <input id="seqLen" type="number" min="1" max="64" value="16"></label>
         <label class="chk" title="Play saved slots in order, e.g. 1 2 2 3 (each for its pattern length)"><input id="chainOn" type="checkbox"> Chain</label>
         <input id="chainSlots" type="text" placeholder="1 2 2 3" size="10" aria-label="Chain of slots">
+        <label title="MIDI clock. Send while playing: 24 pulses a beat with Start and Stop go to the FM-1 while the drums play, so its own arpeggiator and sequencer (Sync on) keep time with them. Send always: the pulses never stop, and Play starts on one. Follow: the drums and the arpeggiator here take their tempo, their beat and Start and Stop from the clock that comes in on the In port (an FM-1 on FM-1+VA 97 or later with Clock Out on). The clock goes to hardware only.">Clock <select id="seqSync">
+          <option value="off">Off</option><option value="play">Send while playing</option><option value="always">Send always</option><option value="follow">Follow the In port</option></select></label>
         <span id="seqStat" class="dim"></span>
       </div>
       <div class="row wrap">
@@ -133,6 +176,7 @@
       <div class="kitbar row wrap">
         <label>Kit <select id="kitSel"></select></label>
         <button id="kitLoad" title="Put this kit's voices on the tracks (steps are kept)">Load kit</button>
+        <button id="kitChip" title="FM-1+VA's 8-Bit engine: twelve tracks on the twelve keys its drums are on (F0 to E1), named as the unit names them. The steps of the tracks there are kept. Switch the unit's engine to 8-Bit under Play; the drums are the unit's own, so nothing is sent but the notes. To the unit only.">8-Bit kit</button>
         <button id="kitSave">Save kit…</button>
         <button id="kitDelete">Delete</button>
         <button id="kitSyx" title="All kit voices, macros applied, as a DX7 32-voice bank (Dexed, FM-1 import)">Export .syx bank</button>
@@ -142,6 +186,18 @@
       <div id="pads" class="pads"></div>
       <div id="seqGrid" class="seq-grid"></div>
       <div id="fxLane" class="fx-lane"></div>
+      <div class="row wrap" id="patTools">
+        <span class="dim" title="These work on the active track, within its length. Undo takes the last one back.">Track tools:</span>
+        <button id="ptAcid" title="Roll an acid line into the active track: notes of the scale above the track's note over two octaves, with accents and slides. The line keeps coming home to the track's note. Give the track a bass voice.">Acid line</button>
+        <label title="The scale the line is made of">Scale <select id="ptScale"></select></label>
+        <label title="How many of the steps are notes">Notes <input id="ptDensity" type="range" min="10" max="100" step="5" value="70"><b id="ptDensityLbl" class="tag"></b></label>
+        <button id="ptDice" title="A variation of the active track: some of its steps move to the step beside them, drop out, double, gain or lose an accent or change how hard they are hit, and an empty step may get a quiet note">Dice</button>
+        <label title="How much of the track the dice change">Amount <input id="ptAmount" type="range" min="5" max="100" step="5" value="25"><b id="ptAmountLbl" class="tag"></b></label>
+        <button id="ptReverse" title="The active track the other way round">Reverse</button>
+        <button id="ptLeft" title="The active track a step earlier">◀ Shift</button>
+        <button id="ptRight" title="The active track a step later">Shift ▶</button>
+        <button id="ptUndo" disabled title="Take the last track tool back">Undo</button>
+      </div>
       <div class="row wrap">
         <button id="rollKit" title="Pick a random voice from the library for every track, by its role">🎲 Roll kit</button>
         <button id="seqClear">Clear steps</button>
@@ -161,6 +217,20 @@
         <b id="midName" class="tag">no file</b>
         <span id="midInfo" class="dim"></span>
       </div>
+      <div class="row wrap">
+        <select id="plMarches" title="A march arranged for the band: piccolo, clarinet, two trumpets, horns, trombone, tuba, snare, cymbals and bass drum. It opens as a piece and plays as a marching band."><option value="">Marches for the band…</option></select>
+        <label class="chk" title="Play the piece as a marching band: FMX becomes the output and every part gets its own engine with its own voice (an instrument from the library for each: no two parts the same voice), lined up as a band in the room and marching down the street. Channel 10's drums are a part each. Off: one engine, switching voices between notes."><input id="plBand" type="checkbox"> Marching band</label>
+        <span id="plBandInfo" class="dim"></span>
+      </div>
+      <div id="plMutator" class="row wrap" hidden>
+        <span class="dim">Mutate the band</span>
+        <label title="How far Mutate moves each voice: a little keeps the instruments, a lot makes another band">by <input id="plMutAmt" type="range" min="2" max="60" value="12"><b id="plMutLbl" class="tag"></b></label>
+        <button id="plMutate" title="Change every part's voice by that much, from what it is now. Notes already sounding keep their sound.">Mutate voices</button>
+        <label class="chk" title="While the piece plays, mutate the voices again every so many bars: the band drifts as it marches"><input id="plEvolve" type="checkbox"> again every <input id="plEvolveBars" type="number" min="1" max="64" value="8"> bars</label>
+        <button id="plRecast" title="Give every part another voice of its own instrument from the library (still no voice twice)">Recast</button>
+        <button id="plSeats" title="Shuffle who stands where in the formation">Swap seats</button>
+        <button id="plBandReset" title="The band as it was cast: its first voices, everyone in their rank">Reset</button>
+      </div>
       <div class="transport row wrap">
         <button id="plPlay" class="play" disabled>▶ Play</button>
         <button id="plRew" disabled>⏮</button>
@@ -176,7 +246,7 @@
       </div>
       <canvas id="plRoll" class="roll" height="120"></canvas>
       <div id="plChans" class="chan-list"></div>
-      <p class="hint">Each MIDI channel can get its own library voice (<b>+</b> in the library adds to the active channel). The FM-1 has one voice at a time, so the player switches voices between notes with parameter diffs — held notes keep their sound. Channel 10 can drive the drum kit from the Drums tab.</p>
+      <p class="hint">Each MIDI channel can get its own library voice (<b>+</b> in the library adds to the active channel). The FM-1 has one voice at a time, so the player switches voices between notes with parameter diffs — held notes keep their sound. Channel 10 can drive the drum kit from the Drums tab. <b>Marching band</b> gives every part its own FMX engine and voice instead, in the room (FMX's Stage) and on the march.</p>
     </div>
 
     <!-- SPEECH -->
@@ -206,6 +276,14 @@
         <label>Intonation <select id="spTone">
           <option value="grammar">Grammar</option><option value="flat">Flat (robot)</option><option value="follow">Follow recording</option>
         </select></label>
+        <label title="On the FM-1 itself: every note of the speech struck again a few milliseconds later, so each sound overlaps the next. One key holds several voices on the unit, so this needs no second FM-1. A speech recogniser followed 2 voices a note clearly better than 1 on the unit: 73 of 95 words against 61 (FINDINGS.md). Played with sync joins and note-chain diphthongs whatever those controls say, because crossfaded joins take the gain away. The Software FM-1 and FMX play one voice a note: with FMX, Unison with Lag does this with engines.">Voices a note <select id="spVoices">
+          <option value="1">1</option><option value="2">2</option><option value="4">4</option></select></label>
+        <label title="On the FM-1 itself: every voiced note also on the key an octave below. The voice's formants are fixed-frequency operators, so only the pitch drops: an octave subharmonic under the voice, for a deeper one, and a recogniser followed it as well as two voices a note. Played with sync joins and note-chain diphthongs. With FMX: Unison with the Sub octave stack.">Sub octave <select id="spSub">
+          <option value="0">Off</option><option value="1">On</option></select></label>
+        <label title="A mellow tone at the voice's pitch under every voiced sound: the fundamental and a few low harmonics, with a soft start and end, for warmth. It is a track of its own with its own sound: the FM-1's voice is switched to it just before its note and back before the next speech note, as the sequencer plays a kit on one FM-1. On the hardware, the Software FM-1 and FMX. It changes the sound, not how well a recogniser follows it (on the unit: 57 to 61 of 95 words against 61). Played with sync joins and note-chain diphthongs.">Soft tone <select id="spSoft">
+          <option value="0">Off</option><option value="80">Low</option><option value="86">Medium</option><option value="92">High</option></select></label>
+        <label title="A nasal resonance as a track of its own: a murmur at 270 Hz (and a quiet one at 1 kHz) with the voice's pitch in it. On m, n, ng: from just before each nasal to its end. Whole voice: under every voiced sound, a nasal colour. On the hardware, the Software FM-1 and FMX. It changes the sound, not how well a recogniser follows it (on the unit: 64 of 95 words against 61). Played with sync joins and note-chain diphthongs.">Nasal <select id="spNasal">
+          <option value="off">Off</option><option value="nasals">On m, n, ng</option><option value="all">Whole voice</option></select></label>
         <span id="spStatus" class="dim"></span>
       </div>
       <div class="row wrap sp-knobs">
@@ -224,29 +302,211 @@
         turns on its last accent — falling for statements, rising for yes/no questions and before commas. Noun/verb pairs get
         their own stress (a REcord / to reCORD). Plays on the FM-1 or on the Software FM-1 (Out menu).</p>
     </div>
+
+    <!-- TUNING -->
+    <div id="tab-tuning" class="tab">
+      <div class="row wrap">
+        <label>Tuning <select id="tuSel"></select></label>
+        <label class="btn" title="A Scala scale (.scl), optionally with its keyboard mapping (.kbm) picked together, or an AnaMark .tun file">Load .scl / .tun<input id="tuFile" type="file" accept=".scl,.kbm,.tun,.SCL,.KBM,.TUN" multiple hidden></label>
+        <button id="tuExport" title="Save the scale below as a Scala .scl file, which most microtonal synths and tools read">Export .scl</button>
+        <label class="chk" title="Also move the operators' detune, for the few cents that keys and pitch-envelope steps leave over"><input id="tuFine" type="checkbox" checked> fine</label>
+      </div>
+      <div class="row wrap">
+        <label title="Divide an interval into equal steps: 19 steps of 2/1 is 19 equal; 13 steps of 3/1 is Bohlen-Pierce">Equal steps <input id="tuSteps" type="number" min="1" max="200" value="19"></label>
+        <label>of <input id="tuSpan" type="text" value="2/1" size="7" spellcheck="false" aria-label="Interval to divide, as a ratio or in cents"></label>
+        <button id="tuMake">Make</button>
+        <label title="The key that plays the scale's first note (1/1)">1/1 on key <input id="tuRootKey" type="number" min="0" max="127" value="60"><b id="tuRootName" class="tag"></b></label>
+        <label title="The frequency of that key">at <input id="tuRootHz" type="number" min="8" max="12600" step="any" value="261.626"> Hz</label>
+        <button id="tuRootReset" title="Put that key back at its usual pitch (A4 = 440 Hz)">A = 440</button>
+      </div>
+      <div class="tu-edit">
+        <div class="tu-scale">
+          <input id="tuName" type="text" maxlength="80" placeholder="Scale name" spellcheck="false" aria-label="Scale name">
+          <textarea id="tuLines" rows="14" spellcheck="false" aria-label="Scale: one interval a line" placeholder="One interval a line, measured from 1/1:&#10;9/8&#10;5/4&#10;701.955&#10;2/1&#10;&#10;A ratio (3/2), or cents with a decimal point (701.955). The last line is the interval the scale repeats at."></textarea>
+          <span id="tuError" class="tu-error"></span>
+          <span id="tuMapNote" class="dim"></span>
+        </div>
+        <div id="tuTableWrap" class="tu-notes" hidden>
+          <div class="row wrap">
+            <button id="tuPlay" class="play">▶ Play scale</button>
+            <button id="tuChord" title="Play the ticked notes together">▶ Play chord</button>
+          </div>
+          <canvas id="tuRuler" class="tu-ruler" aria-label="The scale's notes against the 12 equal notes"></canvas>
+          <table id="tuTable" class="tu-table">
+            <thead><tr><th></th><th></th><th>Key</th><th>Interval</th><th>Cents</th><th>Step</th><th>Nearest note</th><th>Sent to the FM-1 as</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <p class="hint">The keyboard (on screen, computer keys) and the MIDI player's melodic channels play in this tuning; drums and speech do not.
+        The FM-1 has no tuning table: each note is sent as the nearest key with its pitch envelope moved in steps of 37.5 cents and, with
+        <b>fine</b> on, the operators' detune moved a few cents. A note keeps what it started with, so chords are in tune too. "Off" in the
+        last column is what is left over. Pitch bend still moves every sounding note.</p>
+    </div>
   </section>
 
   <!-- FX + KEYS -->
   <section id="perform" class="panel">
-    <div class="panel-head"><h2>Effects <small>(CC 0–23 on FX ch)</small></h2><button id="fxSendAll" title="Push all effect settings shown here">Send all</button></div>
+    <div class="panel-head"><h2>Effects <small id="fxCcLbl">(CC 0–23 on FX ch)</small></h2><button id="fxSendAll" title="Push all effect settings shown here">Send all</button></div>
     <div id="fx"></div>
     <div class="panel-head"><h2>Play</h2></div>
     <div class="row wrap">
       <label>Octave <button id="octDown">−</button><b id="octLbl">4</b><button id="octUp">+</button></label>
       <label>Velocity <input id="vel" type="range" min="1" max="127" value="100"><b id="velLbl">100</b></label>
       <label>Program <input id="prog" type="number" min="1" max="128" value="1"><button id="progSend">Go</button></label>
-      <label id="masterWrap" title="Master volume (CC 7 on the key channel). FM-1+VA firmware and the Software FM-1 only; needs Key ch and FX ch to differ.">Volume <input id="master" type="range" min="0" max="127" value="100"><b id="masterLbl">100</b></label>
+      <label id="masterWrap" title="Master volume (CC 7 on the key channel). M-VAVE V16, FM-1+VA and the Software FM-1 only; on FM-1+VA it needs Key ch and FX ch to differ.">Volume <input id="master" type="range" min="0" max="127" value="100"><b id="masterLbl">100</b></label>
     </div>
+    <div id="knobRow" class="row wrap aids" title="FM-1+VA's knob controllers, on the key channel, as they were measured on the unit; the Software FM-1 does the same. Brightness, feedback and algorithm are written to the voice the unit holds, and the editor follows them. The envelope's four switch on an envelope of FM-1+VA's own over every voice.">
+      <span class="dim">FM-1+VA knobs</span>
+      <label title="CC 74: the algorithm's modulators move together until the mean of their levels is the value shown; each stops at 0 and at 99. The notes that are sounding move with it">Brightness <input id="kn74" type="range" min="0" max="127" value="64"><b id="kn74Lbl" class="tag"></b></label>
+      <label title="CC 71: the voice's feedback, 0 to 7, on the notes that are sounding too">Feedback <input id="kn71" type="range" min="0" max="127" value="0"><b id="kn71Lbl" class="tag"></b></label>
+      <label title="CC 58: the voice's algorithm, from the next note on">Algorithm <input id="kn58" type="number" min="1" max="32" value="1"></label>
+      <span class="dim" title="FM-1+VA's own envelope: a gain over the whole voice, one for every note. It is off until one of its four knobs moves, and then stays on, for every voice, until a preset is selected on the unit. On, a held note settles at 80 % at most, and a voice's own longer release is cut to this one's.">Envelope <b id="knEnvLbl" class="tag">off</b></span>
+      <label title="CC 73: from nothing to full, 8 ms a step (0: at once)">Attack <input id="kn73" type="range" min="0" max="127" value="0"><b id="kn73Lbl" class="tag"></b></label>
+      <label title="CC 75: from full to the sustain level, 100 ms and 8 ms a step">Decay <input id="kn75" type="range" min="0" max="127" value="0"><b id="kn75Lbl" class="tag"></b></label>
+      <label title="CC 70: where a held note settles: 10 % of full and 0.7 % a step. Never silent; moved while a note is held, the note follows at once">Sustain <input id="kn70" type="range" min="0" max="127" value="127"><b id="kn70Lbl" class="tag"></b></label>
+      <label title="CC 72: to nothing once the key is up, 100 ms and 19 ms a step">Release <input id="kn72" type="range" min="0" max="127" value="0"><b id="kn72Lbl" class="tag"></b></label>
+      <button id="knEnvOff" title="Selects the preset in the Program box on the unit again, the one thing that switches its envelope off, and sends the voice and the effects again">Envelope off</button>
+    </div>
+    <div id="unitRow" class="row wrap aids" title="FM-1+VA 96 and later: a preset plays on one of three engines. Virtual Analog and 8-Bit make the unit's working preset a plain one on that engine, by pressing its buttons from here (Erase Preset). Nothing is stored on the unit: FM selects the preset in the Program box again, which brings back what is stored there, and sends the voice and the effects again. To the unit only: the Software FM-1 has the FM engine.">
+      <span class="dim">Unit's engine</span>
+      <div id="unitEngine" class="seg"></div>
+      <span id="unitNote" class="dim"></span>
+    </div>
+    <div id="partsRow" class="aids" hidden title="M-VAVE V16 plays eight Voices, each with its own voice, MIDI channel, level, pan and fine tune; Voices on one channel play together (a layer). The voice the editor sends goes to the Voices on the key channel. These settings are for the Software FM-1: on the unit they are set on its panel (PRESETS, K1-K4), which MIDI does not reach. Taken from M-VAVE's release notes, not measured: the units of level and pan are a guess.">
+      <div class="row wrap"><span class="dim">V16 Voices</span><span class="dim" id="partsNote"></span><button id="partsReset" title="Every Voice on, Voice N on channel N, full level, centre, in tune">Reset</button></div>
+      <div id="partsGrid" class="parts"></div>
+    </div>
+    <div id="czRow" class="row wrap aids" hidden title="fm1-cz: a Casio CZ-101 / CZ-1000 voice as FM-1 firmware (phase distortion: two lines, each a DCO, DCW and DCA with 8-step envelopes). The Software FM-1 plays its own engine, ported sample for sample (app/test_cz.cjs). Its tones: 10 of fm1-cz's and EDIT, by program change; a CZ tone (.syx) goes into EDIT. It has no DX7 voice: the editor, the effects and the tuning do not reach it. fm1-cz has never run on an FM-1.">
+      <span class="dim">fm1-cz</span>
+      <label>Tone <select id="czTone"></select></label>
+      <label class="btn" title="A CZ-101 / CZ-1000 tone: a SysEx file with one in it, or its 128 bytes of tone data">Load CZ tone<input id="czFile" type="file" accept=".syx,.SYX,.bin" hidden></label>
+      <label class="chk" title="CC 1: vibrato on or off, as the CZ-101's VIBRATO button"><input id="czVib" type="checkbox" checked> Vibrato</label>
+    </div>
+    <div id="casRow" class="aids" hidden title="CAS I/O TONE: a quadrature trig synth as FM-1 firmware, y = tanh(0.45 (a sin(phiB + fb) + c cos(phiD - 0.7 fb))), with three ops moving a, b, c, d. The Software FM-1 plays its own engine, ported sample for sample (app/test_cas.cjs). Presets by program change, every parameter by its CC or NRPN (these send NRPN); Volume is its VOL. Its effects, recorder and scopes are not here. Version 0.1 ran on an FM-1.">
+      <div class="row wrap"><span class="dim">CAS I/O TONE</span><label>Preset <select id="casPreset"></select></label>
+        <label class="chk" title="8 voices (CC 21); off: mono, as the original"><input id="casPoly" type="checkbox"> 8 voices</label>
+        <label class="chk" title="Hold the note (CC 22), the original's HOLD DRONE"><input id="casHold" type="checkbox"> Hold</label>
+        <label class="chk" title="The original's 8-step arpeggio (CC 23), from C4"><input id="casArp" type="checkbox"> Arp</label></div>
+      <div id="casParams" class="row wrap"></div>
+    </div>
+    <div id="vaPanel" class="row wrap aids" hidden title="The settings of a Virtual Analog preset on the unit, each on its own controller. Heard on the notes that are sounding. The envelope and the LFO are the same as an FM preset's: the Attack, Decay, Sustain and Release above, and the three here."></div>
+    <div id="chipRow" class="row wrap aids" hidden title="An 8-Bit preset is a console's kit, each part on its own keys: twelve drums (F0 to E1), twelve sound effects (F1 to E2: Coin, Jump, Laser, Shoot, Explosion, Power-Up, 1-Up, Hurt, Blip, Warp, Alarm, Fall), a bass (F2 to E5) and a lead (F5 to E8, sounding an octave lower). These put the keys below on a part.">
+      <span class="dim">8-Bit keys</span>
+      <div id="chipPart" class="seg"></div>
+      <span id="chipNote" class="dim"></span>
+    </div>
+    <div id="fmxOffer" class="row wrap" hidden><span class="dim">FMX plays several Software FM-1s as one: side by side in stereo, or standing in a room you can rearrange.</span><button id="fmxUse" title="Choose FMX as the output (the hardware FM-1, if any, is no longer played)">Play through FMX</button></div>
+    <div id="fmxPanel" class="fmx" hidden>
+      <div class="row wrap">
+        <label title="Unison: every engine plays every note with the editor's voice, tuned apart. Layer: every engine plays every note, each with its own voice. Split: each engine plays its own range of keys, with its own voice. Rotate: notes go to the engines in turn.">FMX <select id="fmxMode"></select></label>
+        <label title="How many Software FM-1 engines play together. Auto: as many as this device renders in time with a four-note chord on each, up to 8; the list stops where two notes each would no longer fit. Where not even two fit (a slow device, or Clean and the room taking the rest), FMX plays one engine: every mode then sounds as one Software FM-1.">Engines <select id="fmxCount"></select></label>
+        <label title="Stereo: the engines side by side from left to right. Room: they stand in a room you can rearrange, heard through a pair of microphones, so distance, timing (phase) and the walls change the sound.">Stage <select id="fmxStage"><option value="stereo">Stereo</option><option value="room">Room</option></select></label>
+        <label id="fmxSpreadWrap" title="How far apart the engines sit: 0 puts them all in the middle, 100 spreads them from hard left to hard right">Spread <input id="fmxSpread" type="range" min="0" max="100" value="100"><b id="fmxSpreadLbl" class="tag"></b></label>
+        <label id="fmxDetuneWrap" title="Unison: how far apart the engines are tuned, in all, shared out evenly either side of the note">Detune <input id="fmxDetune" type="range" min="0" max="50" value="8"><b id="fmxDetuneLbl" class="tag"></b></label>
+        <label id="fmxLagWrap" title="Unison: how much later than the first the other engines play, up to this many milliseconds, scattered over them: copies in time as well as in tune and in place. Engine A is on time.">Lag <input id="fmxLag" type="range" min="0" max="40" value="0"><b id="fmxLagLbl" class="tag"></b></label>
+        <label id="fmxStackWrap" title="Unison: each engine a partial of the note instead of a copy of it, tuned to the exact ratio, the note itself on engine A. Sub octave: every second engine an octave below (under speech: the same formants on half the pitch, a deeper voice). Octaves: the octaves above and below. Harmonics: twice, three times, four times the note... Odd harmonics: three, five, seven times (hollow, like a clarinet). Organ stops: an organ's drawbars. Together they are one richer tone. A partial that would be above 10 kHz plays an octave lower.">Stack <select id="fmxStack"></select></label>
+        <label id="fmxTiltWrap" title="How much quieter each partial is the further it is from the note: 0% all as loud as the note, 100% a harmonic h at 1/h (as in a sawtooth), 200% at 1/h squared (mellow)">Tilt <input id="fmxTilt" type="range" min="0" max="200" step="5" value="100"><b id="fmxTiltLbl" class="tag"></b></label>
+        <label title="Each engine as 2 or 4 FM-1s on staggered sample clocks: combined, the stray out-of-tune tones a single one makes on bright voices and high notes (fold-over, aliasing) cancel, and the note itself adds up. Costs that many times the notes: fewer engines or notes may fit. Changing it ends the notes sounding.">Clean <select id="fmxClean"><option value="1">Off</option><option value="2">× 2</option><option value="4">× 4</option></select></label>
+      </div>
+      <div id="fmxRoom" class="fmx-room" hidden>
+        <canvas id="fmxPlan" class="fmx-plan" tabindex="0" aria-label="Floor plan of the room, seen from above. Drag an engine or the microphones; arrow keys move the one picked."></canvas>
+        <div class="row wrap"><span class="dim">Arrange</span><span id="fmxArrange" class="row wrap"></span></div>
+        <div class="row wrap">
+          <label title="The microphones at the listener. ORTF: two cardioids 17 cm apart, angled 110 degrees: time and level differences, close to how two ears hear. AB: two omnis 60 cm apart: time differences only, wide and phasey. XY: two cardioids in one place: level differences only, no phase between left and right. Mono: one omni, both sides the same: the comb filtering at its plainest.">Mics <select id="fmxMics"></select></label>
+          <label title="Turns the whole arrangement about its centre, in turns a minute (negative: the other way). Every engine's distance changes as it goes round: Doppler and moving phase, like a rotating speaker.">Spin <input id="fmxSpin" type="range" min="-60" max="60" value="0"><b id="fmxSpinLbl" class="tag"></b></label>
+        </div>
+        <div class="row wrap">
+          <label title="What the spin turns: the whole band about its centre; the band about the microphones (an orbit; a marching band turns about its own centre all the same); or each engine on the spot, where only its aim turns, like a rotary speaker (give it a beam that is not all round)">About <select id="fmxAbout"></select></label>
+          <label title="How long the spin takes to reach a new rate, like a rotary speaker speeding up and slowing down">Inertia <input id="fmxInertia" type="range" min="0" max="50" value="0"><b id="fmxInertiaLbl" class="tag"></b></label>
+        </div>
+        <div class="row wrap">
+          <label title="Spin automation, on top of the steady spin. Sway: the band turns back and forth by the angle, once every so many beats. Wheel: it turns by the angle at the end of every so many beats (over their last two), as a band wheels round a corner. The beats are the Player's while a piece plays (else 120 a minute), and a piece starts the automation with it.">Auto <select id="fmxAuto"></select></label>
+          <label id="fmxAutoWrap" title="The angle of the sway or of each wheel, and how many beats a sway or the time between wheels lasts (8 beats are two bars of a march)">by <input id="fmxAutoAngle" type="number" min="-360" max="360" step="15">° every <input id="fmxAutoEvery" type="number" min="1" max="64"> beats <b id="fmxAutoLbl" class="tag"></b></label>
+        </div>
+        <div class="row wrap">
+          <label title="How each engine sends its sound about. All round: the same every way. Wide: like a loudspeaker, a quarter as much behind it. Narrow: like a horn's bell, a tenth behind and little to the sides. Front and back: as much backwards as forwards, little sideways. What goes towards a wall comes back off it.">Beam <select id="fmxBeam"></select></label>
+          <label id="fmxAimWrap" title="Where each engine aims its beam. Forward: the way the band faces (the way it marches; up the room when it stands), turning as the band turns. At the microphones: always. Outwards: away from the band's centre. Backwards: away from the way it faces.">Aim <select id="fmxAim"></select></label>
+        </div>
+        <div class="row wrap">
+          <label title="How much the motion shifts the pitch. 100%: as in the air. 0%: no shift at all (the band is heard as late as where it was arranged). 200%: twice the shift, as if sound went half as fast.">Doppler <input id="fmxDoppler" type="range" min="0" max="200" step="5" value="100"><b id="fmxDopplerLbl" class="tag"></b></label>
+          <label title="How much the distance changes the level. 100%: as in the air, half as loud (6 dB less) at twice the distance. 0%: as loud anywhere (and the air takes no treble). 200%: a quarter as loud at twice the distance.">Distance <input id="fmxDistance" type="range" min="0" max="200" step="5" value="100"><b id="fmxDistanceLbl" class="tag"></b></label>
+        </div>
+        <div class="row wrap">
+          <label title="The arrangement walks along a street past the microphones, as a marching band: the room opens at both ends and its depth becomes the street's width. Coming, it is heard higher (Doppler) and louder; going, lower and quieter; far off, quiet and dull (the air takes the treble).">March <select id="fmxMarch"></select></label>
+          <label id="fmxSpeedWrap" title="How fast it marches. The pitch is heard shifted by about 5 cents for every 1 m/s: a band at 1.5 m/s by 7.5 cents either way, a car at 30 m/s by more than two semitones as it passes.">Speed <input id="fmxSpeed" type="range" min="0" max="100"><b id="fmxSpeedLbl" class="tag"></b></label>
+          <label id="fmxReachWrap" title="How far the street goes either side of the microphones: where a pass starts and ends">Reach <input id="fmxReach" type="number" min="10" max="80" step="5"> m</label>
+        </div>
+        <div class="row wrap">
+          <label title="The room's width and depth, in metres (on a march: the street's width, from house front to house front)"><span id="fmxSizeLbl">Room</span> <span id="fmxWBox"><input id="fmxW" type="number" min="2" max="30" step="0.5"> ×</span> <input id="fmxD" type="number" min="2" max="30" step="0.5"> m</label>
+          <label title="How many bounces off the walls are heard: 0 is open air (the direct sound only); each bounce adds paths, and CPU (fewer engines may fit)">Bounces <select id="fmxOrder"><option>0</option><option>1</option><option>2</option><option>3</option></select></label>
+        </div>
+        <div class="row wrap">
+          <label title="How much of a sound a wall gives back: 0 absorbs everything, 95 is a bare concrete wall">Walls <input id="fmxRefl" type="range" min="0" max="95"><b id="fmxReflLbl" class="tag"></b></label>
+          <label title="How much duller the walls give a sound back: 0 not at all, 100 only below about 1.5 kHz">Damping <input id="fmxDamp" type="range" min="0" max="100"><b id="fmxDampLbl" class="tag"></b></label>
+        </div>
+        <canvas id="fmxResp" class="fmx-resp" aria-label="Frequency response at the microphones, left and right"></canvas>
+        <span id="fmxRoomInfo" class="dim"></span>
+      </div>
+      <div class="row wrap"><span id="fmxDevice" class="dim"></span><button id="fmxMeasure" title="Time the engine on this device again">Measure again</button></div>
+      <div id="fmxEngines" class="fmx-engines"></div>
+    </div>
+    <div id="playAids" class="aids">
+      <div class="row wrap">
+        <label title="What the keys below play. Snap to scale: every key moves to the nearest note of the scale, so no key is wrong. White keys: the white keys play the scale's notes in turn, starting from the lowest C, and a black key plays the white key on its left a semitone up. Tines: the white keys as a kalimba's tines, the lowest note in the middle and the scale going up by turns to its left and its right (mirrored: to its right first). The white keys then show the note they play.">Keys <select id="paLock"></select></label>
+        <label title="The note the scale starts on">Key <select id="paRoot"></select></label>
+        <label>Scale <select id="paScale"></select></label>
+        <label title="One key plays a chord. With the keys on a scale of seven notes the chord is built from the scale, so each key gets the chord that belongs on it (in C major: C major on C, D minor on D...). Otherwise every key plays the same shape.">Chord <select id="paChord"></select></label>
+        <label title="How far apart in time a chord's notes start, as a hand strums them">Strum <input id="paStrum" type="range" min="0" max="120" step="5" value="0"><b id="paStrumLbl" class="tag"></b></label>
+        <select id="paStrumDir" aria-label="Strum direction" title="Which way the strum runs: from the lowest note, from the highest, or one after the other"></select>
+      </div>
+      <div class="row wrap">
+        <label class="chk" title="Arpeggiator: the keys held (or their chords) are played one note a step. It plays the FM-1 on any firmware, and the Software FM-1."><input id="paArp" type="checkbox"> Arp</label>
+        <label title="The order of the notes, as on FM-1+VA. Inclusive: up and down again, the top and bottom notes twice at each turn. Exclusive: the same, those notes once. Random: the held notes shuffled. Order: as the keys were pressed. Repeat: every held note together on each step. The mbira patterns play a bass line (the chord's root and fifth, an octave down) and a treble line (the chord's notes, through as many octaves as Octaves says) in a cycle of twelve pulses, three to a beat at a rate of 1/8T. Thumbs: the two by turns. Cascade: the treble falls from the top. 3 over 2: the bass three pulses apart under a treble two apart. Interlock: a second player answers each note a pulse later, an octave lower.">Mode <select id="paMode"></select></label>
+        <label title="How many octaves the run climbs before it starts again">Octaves <select id="paOct"></select></label>
+        <label title="How long a step is">Rate <select id="paRate"></select></label>
+        <label title="How much of each step a note sounds for">Gate <input id="paGate" type="range" min="20" max="100" step="5" value="60"><b id="paGateLbl" class="tag"></b></label>
+        <label title="How far every second step is delayed: 50 is even, 75 puts it three quarters of the way through the pair">Swing <input id="paSwing" type="range" min="50" max="75" value="50"><b id="paSwingLbl" class="tag"></b></label>
+        <label class="chk" title="The arpeggio keeps playing after the keys are let go. The next key pressed starts a new chord; keys pressed while others are down join it."><input id="paLatch" type="checkbox"> Latch</label>
+        <label title="The tempo, which is the Drums tab's. While the drums play, the arpeggiator starts on their beat.">Tempo <input id="paBpm" type="number" min="30" max="300" value="112"></label>
+      </div>
+      <div class="row wrap" id="grainRow">
+        <label class="chk" title="A cloud of very short notes of the voice, for as long as keys are held (with Keys and Chord: the notes those give). It plays the FM-1 on any firmware, and the Software FM-1. Not with Arp."><input id="grOn" type="checkbox"> Grains</label>
+        <label title="Grains a second">Density <input id="grDensity" type="range" min="1" max="60" value="20"><b id="grDensityLbl" class="tag"></b></label>
+        <label title="How long each grain is">Length <input id="grLength" type="range" min="8" max="400" step="4" value="60"><b id="grLengthLbl" class="tag"></b></label>
+        <label title="How far a grain may fall from its even place in time: 100 is up to half the time between two grains, either way">Jitter <input id="grJitter" type="range" min="0" max="100" step="5" value="60"><b id="grJitterLbl" class="tag"></b></label>
+        <label title="How far a grain may fall from the held note, in semitones either way">Scatter <input id="grScatter" type="range" min="0" max="24" value="0"><b id="grScatterLbl" class="tag"></b></label>
+        <label title="A grain may also be this many octaves up">Octaves <input id="grOctaves" type="range" min="0" max="3" value="0"><b id="grOctavesLbl" class="tag"></b></label>
+        <label title="Each grain's modulators turned down by another amount, up to 30 levels at 100: the tone flickers. A voice with no modulator has none.">Timbre <input id="grTimbre" type="range" min="0" max="100" step="5" value="0"><b id="grTimbreLbl" class="tag"></b></label>
+        <label title="Each grain swells and fades over this much of its length (the carriers' attack and release, for the cloud only). At 0 the grains have the voice's own edges.">Soften <input id="grSoften" type="range" min="0" max="100" step="5" value="50"><b id="grSoftenLbl" class="tag"></b></label>
+      </div>
+    </div>
+    <div id="tuningRow" class="row wrap" hidden><span class="dim">Tuning:</span> <span id="tuningInfo" class="dim"></span></div>
     <div id="keys" class="keys"></div>
-    <p class="hint">Computer keys: A W S E D F T G Y H U J K O L P ; — Z/X octave (Space = play/stop on Drums &amp; Player)</p>
+    <p class="hint">Computer keys: A W S E D F T G Y H U J K O L P ; — Z/X octave (Space = play/stop on Drums &amp; Player). Keys, Chord and Arp
+      shape what these keys and the ones on screen play; Panic also lets go of a latched arpeggio.</p>
     <div class="panel-head"><h2>Log</h2></div>
     <pre id="log"></pre>
   </section>
 </main>
 
 <script src="dx7.js"></script>
+<script src="kalimba.js"></script>
+<script src="organ.js"></script>
+<script src="patgen.js"></script>
+<script src="clock.js"></script>
+<script src="unit.js"></script>
+<script src="additive.js"></script>
+<script src="grains.js"></script>
+<script src="cz.js"></script>
+<script src="cas.js"></script>
 <script src="fm1-synth.js"></script>
+<script src="fmx.js"></script>
+<script src="band.js"></script>
 <script src="softsynth.js"></script>
+<script src="monitor.js"></script>
+<script src="tuning.js"></script>
+<script src="play.js"></script>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 <script src="smf.js"></script>
@@ -255,5 +515,8 @@
 <script src="player.js"></script>
 <script src="speech.js"></script>
 <script src="speechui.js"></script>
+<script src="tuningui.js"></script>
+<script src="fmxui.js"></script>
+<script src="playui.js"></script>
 </body>
 </html>

@@ -132,10 +132,13 @@ impl Engine {
     /// FM-1+VA: send the voice's LFO speed and delay as CC 76 and 78 on the note channel, scaled
     /// from 0..99 to 0..127 as the workbench does, when they differ from what was last sent.
     ///
-    /// Each is sent twice, a neighbouring value first. Measured on FM-1+VA 093: once the voice's
-    /// LFO speed parameter has arrived by SysEx, a CC 76 carrying that same speed is ignored and
-    /// the LFO keeps its old rate (speed 31 then CC 40: no change; CC 41, or 39 then 40: applied).
-    /// The voice parameters always go out before this, so the plain value would be the ignored one.
+    /// Each is sent twice, the controller of a neighbouring speed first. Measured on FM-1+VA 093:
+    /// the unit turns the controller into a speed 0..99 and does nothing when its edit buffer
+    /// already holds that speed, which it does once the voice's parameter has arrived by SysEx
+    /// (speed 31 then CC 40: the LFO keeps its old rate; CC 41, or 39 then 40: applied). The voice
+    /// parameters always go out before this, so the plain value would be the ignored one. The
+    /// first controller has to be another speed, not just another value: 127 values cover 100
+    /// speeds, and for 16 of them the next value is the same speed (speed 19, CC 24 and 25).
     pub fn sync_lfo(
         &mut self,
         want: &[u8; EDIT_SIZE],
@@ -145,10 +148,12 @@ impl Engine {
     ) -> usize {
         let mut sent = 0;
         for (slot, (param, cc)) in LFO_CCS.into_iter().enumerate() {
-            let value = (want[param].min(99) as f32 * 127.0 / 99.0).round() as u8;
+            let scale = |speed: u8| (speed as f32 * 127.0 / 99.0).round() as u8;
+            let speed = want[param].min(99);
+            let (value, neighbour) = (scale(speed), scale(if speed < 99 { speed + 1 } else { speed - 1 }));
             let status = 0xB0 | (channel & 0x0F);
             if self.lfo[slot] != value as i16
-                && send(Msg::short(offset, status, cc, value ^ 1))
+                && send(Msg::short(offset, status, cc, neighbour))
                 && send(Msg::short(offset, status, cc, value))
             {
                 self.lfo[slot] = value as i16;
@@ -161,11 +166,29 @@ impl Engine {
     /// FM-1+VA: master volume (CC 7 on the note channel). The caller must not use this when the
     /// note and effect channels are the same: there CC 7 is the reverb mix.
     pub fn sync_volume(&mut self, volume: u8, channel: u8, send: &mut impl FnMut(Msg) -> bool) {
+        self.sync_volume_at(volume, channel, 0, send);
+    }
+
+    /// The same, `offset` samples into the block: a beat-linked duck moves the volume several
+    /// times within one block.
+    pub fn sync_volume_at(&mut self, volume: u8, channel: u8, offset: u32, send: &mut impl FnMut(Msg) -> bool) {
         let volume = volume.min(127);
         if self.volume != volume as i16
-            && send(Msg::short(0, 0xB0 | (channel & 0x0F), VOLUME_CC, volume))
+            && send(Msg::short(offset, 0xB0 | (channel & 0x0F), VOLUME_CC, volume))
         {
             self.volume = volume as i16;
+        }
+    }
+
+    /// One effect controller, `offset` samples into the block, if it differs from what the device
+    /// holds. `sync_fx` afterwards finds it already sent.
+    pub fn sync_fx_at(&mut self, cc: usize, value: u8, channel: u8, offset: u32, send: &mut impl FnMut(Msg) -> bool) {
+        let value = value.min(127);
+        if cc < FX_COUNT
+            && self.fx[cc] != value as i16
+            && send(Msg::short(offset, 0xB0 | (channel & 0x0F), cc as u8, value))
+        {
+            self.fx[cc] = value as i16;
         }
     }
 
@@ -458,6 +481,33 @@ mod tests {
             engine.sync_volume(127, 0, &mut |m| send(m));
         });
         assert_eq!(resent.len(), 5);
+    }
+
+    #[test]
+    fn the_lfo_controller_sent_first_is_always_another_speed() {
+        // The unit turns a controller value into a speed and ignores one that repeats the speed
+        // it holds. For speed 19 the values 24 and 25 are both speed 19: measured, the LFO stayed
+        // at its old rate when 25 went first, and followed when the next speed's value did.
+        let to_speed = |value: u8| (value as f32 * 99.0 / 127.0).round() as u8;
+        for speed in 0..=99u8 {
+            let mut engine = Engine::default();
+            let mut voice = dx7::init_voice();
+            voice[137] = speed;
+            let sent = collect(|send| {
+                engine.sync_lfo(&voice, 0, 0, &mut |m| send(m));
+            });
+            let (first, second) = (sent[0].data(), sent[1].data());
+            assert_eq!((first[1], second[1]), (76, 76));
+            assert_eq!(to_speed(second[2]), speed);
+            assert_ne!(to_speed(first[2]), speed, "speed {speed}");
+        }
+        let mut engine = Engine::default();
+        let mut voice = dx7::init_voice();
+        voice[137] = 19;
+        let sent = collect(|send| {
+            engine.sync_lfo(&voice, 0, 0, &mut |m| send(m));
+        });
+        assert_eq!((sent[0].data()[2], sent[1].data()[2]), (26, 24));
     }
 
     #[test]

@@ -162,6 +162,9 @@ fun VoicePicker(vm: AppModel, onDismiss: () -> Unit, onPick: (LibVoice) -> Unit)
                             TextButton(onClick = { onPick(v) }) { Text("Use", color = Accent2) }
                         }
                     }
+                    if (!vm.loading && vm.library.isEmpty()) item {
+                        NoLibraryNote("Without one, “Editor” on a channel gives it the Editor's voice, and “Save to My patches” in the Editor lists voices here.")
+                    }
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Close") }
             }

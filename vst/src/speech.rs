@@ -251,6 +251,11 @@ impl Runner {
         self.player.is_some()
     }
 
+    /// The key of a phrase that was asked for but has not started yet.
+    pub fn waiting(&self) -> Option<u8> {
+        self.pending.map(|(key, _, _)| key)
+    }
+
     /// Ask for the phrase to start at host time `at`, at the pitch of `key`. It starts on the
     /// next block, as soon as a compiled phrase is available, and is forgotten after two seconds.
     pub fn trigger(&mut self, key: u8, at: u64, ticks_per_ms: f64) {

@@ -12,6 +12,7 @@ use nih_plug::params::persist::PersistentField;
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 
+use crate::beat;
 use crate::dx7::{self, EDIT_SIZE, VOICE_PARAMS};
 use crate::engine::FX_COUNT;
 use crate::kit::{Kit, Table};
@@ -141,6 +142,17 @@ pub struct Fm1Params {
     pub speech_mode: BoolParam,
     /// What makes the sound: see `Sound`.
     pub sound: IntParam,
+    /// Beat-linked effects (`beat`). Rates index `beat::DIVISIONS`; 0 is off.
+    pub duck_rate: IntParam,
+    pub duck_depth: IntParam,
+    pub duck_release: IntParam,
+    /// Indexes `beat::GATES`; 0 is off.
+    pub gate: IntParam,
+    pub gate_depth: IntParam,
+    pub pump_rate: IntParam,
+    pub pump_depth: IntParam,
+    pub delay_sync: IntParam,
+    pub lfo_sync: IntParam,
     /// Voice name (10 characters on the device), saved with the project.
     pub name: RwLock<String>,
     pub shared: Arc<Shared>,
@@ -184,12 +196,21 @@ pub struct Setup {
     pub sound: Sound,
     pub kit_mode: bool,
     pub shared: Arc<Shared>,
+    /// Starting values for other parameters, by parameter id (`fw_va`, `fx_control`, `flt_on`,
+    /// `duck_rate`, ...). Switches take 0 or 1.
+    pub start: Vec<(&'static str, i32)>,
 }
 
 impl Default for Setup {
     fn default() -> Self {
         // The init voice with operator 1 audible, unlike the raw field defaults.
-        Setup { voice: dx7::init_voice(), sound: Sound::Auto, kit_mode: false, shared: Arc::default() }
+        Setup {
+            voice: dx7::init_voice(),
+            sound: Sound::Auto,
+            kit_mode: false,
+            shared: Arc::default(),
+            start: Vec::new(),
+        }
     }
 }
 
@@ -201,12 +222,14 @@ impl Default for Fm1Params {
 
 impl Fm1Params {
     pub fn new(setup: Setup) -> Self {
+        let overrides = setup.start.clone();
+        let start = move |id: &str, default: i32| overrides.iter().find(|o| o.0 == id).map_or(default, |o| o.1);
         let mut fx = Vec::with_capacity(FX_COUNT);
-        for (_, effect, values) in EFFECTS {
-            fx.push(Fx::Switch(BoolParam::new(format!("{effect} On"), false)));
-            for (_, label, max, default) in values {
+        for (prefix, effect, values) in EFFECTS {
+            fx.push(Fx::Switch(BoolParam::new(format!("{effect} On"), start(&format!("{prefix}_on"), 0) != 0)));
+            for (key, label, max, default) in values {
                 let range = IntRange::Linear { min: 0, max };
-                let param = IntParam::new(format!("{effect} {label}"), default, range);
+                let param = IntParam::new(format!("{effect} {label}"), start(&format!("{prefix}_{key}"), default), range);
                 fx.push(Fx::Value(match (effect, label) {
                     ("Filter", "Type") => param.with_value_to_string(names(&["LP", "BP", "HP"], 0)),
                     ("Reverb", "Type") => param.with_value_to_string(names(&["Room", "Hall", "Plate"], 0)),
@@ -217,10 +240,17 @@ impl Fm1Params {
         let channel = |name: &str, default| {
             IntParam::new(name, default, IntRange::Linear { min: 1, max: 16 }).non_automatable()
         };
+        let rate = |name: &str, id: &str| {
+            IntParam::new(name, start(id, 0), IntRange::Linear { min: 0, max: beat::DIVISIONS.len() as i32 - 1 })
+                .with_value_to_string(Arc::new(|value| beat::DIVISIONS.get(value as usize).map_or(String::new(), |d| d.0.to_string())))
+        };
+        let percent = |name: &str, id: &str, default| {
+            IntParam::new(name, start(id, default), IntRange::Linear { min: 0, max: 100 }).with_unit(" %")
+        };
         Fm1Params {
             voice: (0..VOICE_PARAMS).map(|index| voice_param(index, setup.voice[index])).collect(),
             fx,
-            control_fx: BoolParam::new("Control Effects", false),
+            control_fx: BoolParam::new("Control Effects", start("fx_control", 0) != 0),
             key_channel: channel("Note Channel", 1),
             fx_channel: channel("Effect Channel", 2),
             panic: BoolParam::new("Panic", false),
@@ -229,12 +259,22 @@ impl Fm1Params {
             kit_lead: IntParam::new("Kit Lookahead", 20, IntRange::Linear { min: 0, max: 40 })
                 .with_unit(" ms")
                 .non_automatable(),
-            firmware_va: BoolParam::new("FM-1+VA Firmware", false).non_automatable(),
-            volume: IntParam::new("Volume", 100, IntRange::Linear { min: 0, max: 127 }),
+            firmware_va: BoolParam::new("FM-1+VA Firmware", start("fw_va", 0) != 0).non_automatable(),
+            volume: IntParam::new("Volume", start("volume", 100), IntRange::Linear { min: 0, max: 127 }),
             speech_mode: BoolParam::new("Speech Mode", false),
             sound: IntParam::new("Sound", setup.sound as i32, IntRange::Linear { min: 0, max: 3 })
                 .with_value_to_string(names(&Sound::NAMES, 0))
                 .non_automatable(),
+            duck_rate: rate("Duck Rate", "duck_rate"),
+            duck_depth: percent("Duck Depth", "duck_depth", 60),
+            duck_release: percent("Duck Release", "duck_release", 60),
+            gate: IntParam::new("Gate Pattern", start("gate", 0), IntRange::Linear { min: 0, max: beat::GATES.len() as i32 - 1 })
+                .with_value_to_string(Arc::new(|value| beat::GATES.get(value as usize).map_or(String::new(), |g| g.0.to_string()))),
+            gate_depth: percent("Gate Depth", "gate_depth", 100),
+            pump_rate: rate("Filter Pump Rate", "pump_rate"),
+            pump_depth: IntParam::new("Filter Pump Depth", start("pump_depth", 40), IntRange::Linear { min: 0, max: 107 }),
+            delay_sync: rate("Delay Sync", "delay_sync"),
+            lfo_sync: rate("LFO Sync", "lfo_sync"),
             name: RwLock::new("INIT VOICE".into()),
             shared: setup.shared,
             editor_state: EguiState::from_size(EDITOR_SIZE.0, EDITOR_SIZE.1),
@@ -315,7 +355,7 @@ fn clean_name(text: &str) -> String {
 // alive in an `Arc` and which is never resized or moved after construction.
 unsafe impl Params for Fm1Params {
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
-        let mut map = Vec::with_capacity(VOICE_PARAMS + FX_COUNT + 11);
+        let mut map = Vec::with_capacity(VOICE_PARAMS + FX_COUNT + 20);
         // Hosts list parameters in this order: operators 1..6, then the voice globals.
         for op in 1..=6 {
             for (f, field) in dx7::OP_FIELDS.iter().enumerate() {
@@ -353,6 +393,20 @@ unsafe impl Params for Fm1Params {
             ("sound", self.sound.as_ptr()),
         ] {
             map.push((id.to_string(), ptr, "FM-1".to_string()));
+        }
+        // Added after the first release: new ids go at the end, so saved projects keep working.
+        for (id, param) in [
+            ("duck_rate", &self.duck_rate),
+            ("duck_depth", &self.duck_depth),
+            ("duck_release", &self.duck_release),
+            ("gate", &self.gate),
+            ("gate_depth", &self.gate_depth),
+            ("pump_rate", &self.pump_rate),
+            ("pump_depth", &self.pump_depth),
+            ("delay_sync", &self.delay_sync),
+            ("lfo_sync", &self.lfo_sync),
+        ] {
+            map.push((id.to_string(), param.as_ptr(), "Beat".to_string()));
         }
         map
     }
@@ -403,7 +457,8 @@ mod tests {
         assert_eq!(params.edit_buffer(&params.name_bytes().unwrap()), dx7::init_voice());
 
         let map = params.param_map();
-        assert_eq!(map.len(), VOICE_PARAMS + FX_COUNT + 11);
+        assert_eq!(map.len(), VOICE_PARAMS + FX_COUNT + 20);
+        assert_eq!(map[VOICE_PARAMS + FX_COUNT + 11].0, "duck_rate"); // new ids only ever go at the end
         let mut ids: Vec<_> = map.iter().map(|(id, _, _)| id.as_str()).collect();
         assert_eq!(&ids[..3], ["op1_r1", "op1_r2", "op1_r3"]);
         assert_eq!(ids[6 * 21 + 8], "alg");
@@ -412,7 +467,7 @@ mod tests {
         assert_eq!(map[16].2, "Operator 1");
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), VOICE_PARAMS + FX_COUNT + 11);
+        assert_eq!(ids.len(), VOICE_PARAMS + FX_COUNT + 20);
     }
 
     #[test]

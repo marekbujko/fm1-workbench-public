@@ -4,7 +4,7 @@ An instrument plugin (VST3 and CLAP, macOS and Windows) that plays and programs 
 
 **It also works without the unit.** A software FM-1 is built in: when no FM-1 is connected, and for every offline render, the plugin makes the sound itself from the same messages. See [Built-in synth](#built-in-synth).
 
-Status: first working version. Verified against the hardware outside a DAW and inside FL Studio 26.1.5 (see [Verified in FL Studio](#verified-in-fl-studio)); the built-in synth is verified in a VST3 host and against the hardware, but not yet inside FL Studio.
+Status: first working version. Verified against the hardware outside a DAW on macOS and on Windows 11 (see [Verified on Windows](#verified-on-windows)) and inside FL Studio on macOS (26.1.5, see [Verified in FL Studio](#verified-in-fl-studio)) and on Windows (26.1.6, see [In FL Studio on Windows](#in-fl-studio-on-windows)); the built-in synth is verified in a VST3 host on both systems and against the hardware, but not yet inside FL Studio.
 
 ## What it does
 
@@ -28,6 +28,7 @@ The editor brings over the FM-1 workbench app's features that make sense inside 
 - **Effects**: the six effects, and "use distortion as output trim", the only volume control the FM-1 accepts over MIDI.
 - **Drum kit**: see below.
 - **Speech**: see below.
+- **Beat**: duck, gate, filter pump, synced delay and LFO, in time with the host; see below.
 - Top bar: what is playing (the FM-1, the built-in synth, or both) and the **Sound** menu, voice name, Init, Undo, Play, Resend, Panic.
 
 The library is `app/library/index.json` in the workbench folder, which the plugin looks for in this order:
@@ -54,15 +55,17 @@ The **Sound** parameter chooses what plays:
 
 So a project made with the unit can be bounced offline, or opened on a machine that has no FM-1, and still sounds. When the unit appears or disappears in Auto, held notes are released where they were started and the whole voice is sent to whichever takes over.
 
-It is a port of the workbench's Software FM-1 (`app/fm1-synth.js`), which the workbench fitted to measurements of the unit: 0.75 dB per output-level step, feedback strength, velocity response, pitch-envelope speed, LFO depths, the output's treble roll-off (see `FINDINGS.md`). `cargo test` renders 14 sets of messages through this port and through the workbench's synth in Node and requires the samples to agree; they do to within 0.00000002 of full scale. Three things differ from the workbench's synth on purpose, each from a measurement of the unit made for this plugin:
+It is a port of the workbench's Software FM-1 (`app/fm1-synth.js`), which the workbench fitted to measurements of the unit: 0.75 dB per output-level step, feedback strength, velocity response, pitch-envelope speed, LFO depths, the output's treble roll-off (see `FINDINGS.md`). `cargo test` renders 15 sets of messages through this port and through the workbench's synth in Node and requires the whole output, high-pass included, to agree; it does to within 0.00000003 of full scale. Two things found by measuring the unit for this plugin, and the workbench's synth and its Android port have both since 2026-10-15:
 
-- **Level**: matched to the FM-1's own USB audio at the unit's full volume (the workbench's default is 4.9 dB louder).
 - **A 20 Hz high-pass on the output**, as the unit has. Without it some voices carry a slowly wandering offset (up to −5 dB of the signal on a library lead) that the unit does not.
-- **The sustain pedal holds notes.** In the workbench's synth a pedalled note fades as if released.
+- **The sustain pedal holds notes.** A pedalled note used to fade as if released.
+
+One differs on purpose: the **level**, matched to the FM-1's own USB audio at the unit's full volume (the workbench's default is 4.9 dB louder).
 
 Details that follow the hardware:
 
-- **Firmware**: the synth behaves as the firmware the **FM-1+VA Firmware** switch names. Stock: LFO fixed at 5.8 Hz, detune 2.8 cents per step, no volume control. FM-1+VA: the LFO follows the voice, detune 0.9 cents per step, **Volume** works.
+- **Firmware**: the synth behaves as the firmware the **FM-1+VA Firmware** switch names. Stock: LFO fixed at 5.8 Hz, detune 2.8 cents per step, no volume control. FM-1+VA: the LFO follows the voice at the unit's measured speeds (Dexed's table, 0.065 to 50.9 Hz), detune 0.9 cents per step, **Volume** works.
+- **Velocity** is the unit's: scaled to 0-99, then Dexed's table, so 127 plays the stored level. Measured on the unit at 43 velocities, within 0.2 dB.
 - **Effects** are heard only while **Control Effects** is on, since only then are the effect values sent. They are standard designs with ranges chosen to feel like the unit's, not copies: the unit's own algorithms are unpublished.
 - A parameter change affects the next note, not notes already sounding, as on the unit.
 - **Kit Lookahead** is not applied when only the synth plays: it takes in a voice change at once, so kit hits are not delayed and no latency is reported.
@@ -88,6 +91,42 @@ With Speech Mode on but no phrase compiled (nothing typed yet, or the engine una
 
 While it speaks the FM-1 can do nothing else: host notes are ignored, and the phrase overwrites the unit's voice, which the plugin sends again afterwards. The engine schedules the first note about 50 ms after the trigger, to get the first voice into the unit; the Speak button adds 60 ms, as the workbench does. This has not been measured on the unit. Speaking from a recording, which the workbench also offers, is not included.
 
+### Beat-linked effects
+
+The **Beat** tab gives the FM-1 effects that move in time with the host. While the host plays, the plugin follows its beat position; while it is stopped, the plugin counts the beat itself from the tempo, so a part played by hand still moves in time. All nine controls are host parameters, so they can be automated.
+
+| Effect | What it does | Needs |
+|---|---|---|
+| **Duck** (Every, Depth, Release) | The volume dips on every note length chosen and comes back over Release: the pumping of a sidechain compressor, with no sidechain | FM-1+VA firmware switch on, or the stock-firmware trim (below) |
+| **Gate** (Pattern, Depth) | Chops the volume in a pattern of sixteenths: Eighths, Off-beats, Sixteenths, Trance, Gallop, Tresillo | the same |
+| **Filter pump** (Every, Depth) | Closes the filter cutoff on the beat by Depth steps and opens it again over the duck's Release | Control Effects and the Filter on |
+| **Delay sync** (Echo) | Sets the delay time to a note length at the host's tempo, and follows tempo changes | Control Effects and the Delay on |
+| **LFO sync** (Cycle) | Sets the voice's LFO speed to the one nearest to one cycle per note length | FM-1+VA firmware switch on |
+
+Note lengths: 1/1, 1/2, 1/4, 1/8, 1/16, dotted 1/4 and 1/8, and 1/4 and 1/8 triplets.
+
+**How it reaches the unit.** The FM-1 has no tempo, but some of its controls can be moved under a sounding note (measured on FM-1+VA 093, `test_beat_controls.py` in the workbench):
+
+- **Master volume** (CC 7, FM-1+VA only): the level is linear in the value (64 is -6.0 dB, 32 is -12.0 dB) and there is no zipper noise. The unit does not jump to a new value: nothing happens for about 40 ms, then the level moves in a straight line, the full range in about 125 ms.
+- **Distortion Level** (CC 15 with the distortion on at gain 0, either firmware): 0 to -20.7 dB, starting within 5 ms and crossing its range in about 100 ms. On stock firmware, which has no master volume, the duck and the gate move this instead when Control Effects is on and the distortion is on as an output trim ("Use distortion as output trim" in the Effects tab). Having the distortion on adds some harmonics.
+- **Filter cutoff** (CC 2): a sweep is followed under a held note. About an octave per 12 steps low down (110 Hz at 12, 880 Hz at 48), faster above.
+- **Delay time**: 801 ms at rate 0, 7.01 ms shorter per step, with a floor of 100 ms. A note length outside 100 to 801 ms is halved or doubled into it, which stays in rhythm. At 120 BPM a quarter note is rate 43 (500 ms).
+
+That slow volume is what the timing is built around. The fall of a duck is sent early by the 40 ms plus the time the unit needs to get down (125 ms for a full duck), so that it is at the bottom on the beat; a gate's edges are sent early by the 40 ms plus half the 125 ms, so that their mid-points sit on the grid. Moves are sent every 5 ms within an audio block. The built-in synth follows the same controllers at once, with no lead.
+
+Measured on the unit (`python vst/beat_check.py`, which runs `examples/beat_play` and records the FM-1; 2026-10-01, FM-1+VA 093, Windows):
+
+| One held note | Sent as if the unit answered at once | Sent as the plugin sends it |
+|---|---|---|
+| Duck every quarter note, full depth, 120 BPM | 5.7 dB deep, lowest point 116 ms after the beat | 28.4 dB deep, lowest point 14 ms after the beat |
+| The same at 90 BPM | | 30.1 dB deep, 10 ms after the beat |
+| Gate, Eighths, 120 BPM | 12.8 dB deep, openings 60 ms late | 71.9 dB deep, openings 7 ms early |
+| Duck through the stock-firmware trim, 120 BPM | | 22.6 dB deep (the trim's whole range), 6 ms after the beat |
+
+And inside FL Studio 26.1.6 on Windows, through the FL-MCP bridge at FL's 130 BPM (`examples/fm1_beat_in_fl.py` there): a duck every quarter note was 25 to 28 dB deep with dips 452 to 460 ms apart (a beat is 462 ms), with the transport stopped and playing; the Eighths gate 61 dB deep with dips 228 ms apart (an eighth is 231 ms); and with both off again the note was steady to 1.2 dB. FL lists the nine parameters as automatable.
+
+Limits: the unit's volume cannot move faster than it does, so a gate faster than eighth notes at 120 BPM no longer gets back to full level between steps (Eighths at 120 BPM peaks 2.5 dB under full), and a duck shorter than about a sixteenth is shallow. The LFO's phase is the unit's own: only its speed is synced. The built-in synth's delay does not use the unit's measured time table, so a synced delay on the synth is not the same length as on the unit. The filter pump and the delay and LFO sync were checked as the messages they send (unit tests), not yet by ear or by measurement on the unit. Speech and kit mode are not ducked separately: the volume moves under whatever is playing.
+
 ### FM-1 behaviour it works around
 
 These come from measurements in the FM-1 workbench (`FINDINGS.md`):
@@ -100,7 +139,7 @@ These come from measurements in the FM-1 workbench (`FINDINGS.md`):
 | ignores "all notes off" (CC 120/123) | releases its own notes when playback stops or the plugin is removed, and offers Panic |
 | cannot report its current voice | assumes nothing: everything is sent when the unit connects or reconnects |
 | (FM-1+VA) overwrites the selected stored preset when it receives a voice dump | never sends dumps |
-| (FM-1+VA) ignores a CC 76 that carries the LFO speed the voice was just given by SysEx | sends a neighbouring value first, then the real one (found here; see FINDINGS.md) |
+| (FM-1+VA) ignores a CC 76 that carries the LFO speed the voice was just given by SysEx | sends the controller value of the next speed first, then the real one (see FINDINGS.md) |
 
 ### Looking inside a running plugin
 
@@ -110,7 +149,7 @@ Two environment variables help outside a host: `FM1_MIDI_OUT` (above; naming an 
 
 ## Limits
 
-- **macOS is where it has been tested.** The Windows build is compiled and unit-tested by the build workflow but has not been run on Windows hardware by the author. Known differences there:
+- **macOS is where it has been tested most.** The Windows build has been run against the unit, in a VST3 host and in FL Studio with its editor open (see [Verified on Windows](#verified-on-windows)). Known differences there:
   - Windows lets only one program open a MIDI output. Switch the FM-1's output off in the DAW's own MIDI settings, or the plugin cannot open it and shows "FM-1 not found".
   - WinMM has no timestamps, so the plugin times messages itself, to about a millisecond; on macOS CoreMIDI schedules them.
   - The support folder is `%APPDATA%\FM-1 Controller\`, and the workbench is looked for in your user folder (`fm1-workbench`).
@@ -122,7 +161,8 @@ Two environment variables help outside a host: `FM1_MIDI_OUT` (above; naming an 
 - **Both** plays the two from the same messages but not in sample-accurate step: the unit is 3 ms behind plus its own latency, and with the unit playing, speech reaches the synth with the audio callback's timing jitter.
 - **Speech is English text only**, and only partly intelligible: the workbench measures roughly 60 of 95 words recognised from the FM-1. The plugin cannot score that; it checks that phrases play as the engine planned.
 - **Offline rendering never uses the hardware**, which cannot play faster than real time: the built-in synth renders instead (nothing, with Sound on FM-1 only).
-- **One controller at a time.** The plugin, the workbench app and the MCP servers each keep their own idea of what the unit holds; using two at once will leave one of them wrong. Use Resend Voice after the other has been used.
+- **One controller at a time.** The plugin, the workbench app and the MCP servers each keep their own idea of what the unit holds; using two at once will leave one of them wrong. Use Resend Voice after the other has been used. (FM-1+VA can be read back, and the MCP server does so; the plugin has no MIDI input and does not.)
+- **Pitch bend, the mod wheel and aftertouch are not forwarded**, though the unit follows all three (FINDINGS.md), and the built-in synth has none of them.
 - Every message is scheduled 3 ms ahead, so the FM-1 plays 3 ms after the host's timeline, plus the unit's own latency.
 
 ## Download
@@ -138,7 +178,7 @@ Needs Rust, and on macOS Apple's command line tools (no Xcode); on Windows the V
 
 ```sh
 cd vst
-cargo test                               # 69 unit tests, no hardware; writes target/gui/*.svg
+cargo test                               # 87 unit tests, no hardware; writes target/gui/*.svg
 cargo xtask bundle fm1_vst --release     # target/bundled/FM-1 Controller.{vst3,clap,app}
 ```
 
@@ -181,16 +221,16 @@ It plays library voices on the unit and renders them on the synth, then plays th
 
 | Voice (ROM1A, note 60) | Unit | Synth | Spectrum alike |
 |---|---|---|---|
-| BRASS 1 | −20.0 dBFS | −19.2 dBFS | 0.972 |
-| E.PIANO 1 | −21.5 | −22.9 | 0.934 |
+| BRASS 1 | −20.0 dBFS | −19.2 dBFS | 0.973 |
+| E.PIANO 1 | −22.1 | −22.9 | 0.977 |
 | SYN-LEAD 1 | −25.1 | −25.2 | 1.000 |
 | MARIMBA | −28.3 | −28.4 | 1.000 |
-| STEEL DRUM | −26.1 | −25.9 | 0.999 |
+| STEEL DRUM | −26.1 | −25.9 | 1.000 |
 | BASS 2 | −31.5 | −31.8 | 0.999 |
-| STRINGS 3 | −24.4 | −25.0 | 0.977 |
+| STRINGS 3 | −24.4 | −25.0 | 0.978 |
 | FLUTE 1 | −26.6 | −26.8 | 0.998 |
 
-Level: the synth is within −1.4 to +0.8 dB of the unit, median −0.2 dB. "Spectrum alike" is the cosine similarity of the energy in sixth-octave bands from 60 Hz to 15 kHz over the first 0.6 s; 1.0 is identical. E.PIANO 1 varies between takes on the unit itself (0.6 dB between two runs here). Low notes of the init voice, relative to note 60, unit and synth: −0.4 and −0.4 dB at 65 Hz, −1.4 and −1.3 at 33 Hz, −3.9 and −3.9 at 16 Hz, −8.4 and −8.4 at 8 Hz.
+Level: the synth is within −0.8 to +0.8 dB of the unit, median −0.2 dB. "Spectrum alike" is the cosine similarity of the energy in sixth-octave bands from 60 Hz to 15 kHz over the first 0.6 s; 1.0 is identical. E.PIANO 1 varies between takes on the unit itself (0.6 dB and 0.04 in likeness between runs here). Low notes of the init voice, relative to note 60, unit and synth: −0.4 and −0.4 dB at 65 Hz, −1.4 and −1.3 at 33 Hz, −3.9 and −3.9 at 16 Hz, −8.4 and −8.4 at 8 Hz.
 
 `cargo test` covers the rest without hardware or a host: the plugin's audio callback is driven as a host drives it, with the MIDI output replaced by a recorder. Checked there: Auto with and without the unit, each Sound setting, an offline render with the unit connected, the hand-over when the unit appears and disappears, voice parameters and transpose, kit mode per key, reset and Panic, and a phrase spoken through the synth on the sample clock.
 
@@ -205,7 +245,7 @@ cargo build --release --examples --manifest-path vst/Cargo.toml
 python vst/hw_check.py            # add --va if the unit runs the FM-1+VA firmware
 ```
 
-It silences the unit, starts the plugin's standalone build, plays eight notes into it through a virtual MIDI port and records the FM-1's USB audio. It passes only if the plugin reprogrammed the voice, every note sounded on time, nothing was left hanging, a held note stopped when the output shut down, every hit of a library drum kit sounded with a voice switch on each, a spoken phrase lasted as long as the engine planned, left nothing sounding and stopped when cut short, and the standalone plugin spoke the phrase from its own audio callback and played its own voice again afterwards. With `--va` it also requires the master volume and the LFO speed to take effect. Last run (2026-10-01, FM-1+VA 093, with the built-in synth in the build): all fifteen checks passed.
+It silences the unit, starts the plugin's standalone build, plays eight notes into it through a virtual MIDI port and records the FM-1's USB audio. It passes only if the plugin reprogrammed the voice, every note sounded on time, nothing was left hanging, a held note stopped when the output shut down, every hit of a library drum kit sounded with a voice switch on each, a spoken phrase lasted as long as the engine planned, left nothing sounding and stopped when cut short, and the standalone plugin spoke the phrase from its own audio callback and played its own voice again afterwards. With `--va` it also requires the master volume and the LFO speed to take effect, the latter also at a speed whose neighbouring controller value is the same speed. Last run (2026-10-01, FM-1+VA 093, with the built-in synth in the build): all sixteen checks passed.
 
 | Check | Result |
 |---|---|
@@ -213,6 +253,7 @@ It silences the unit, starts the plugin's standalone build, plays eight notes in
 | Kit, a voice switch on every hit | 20 of 20 hits, no MIDI dropped |
 | Volume 100 to 32 | 9.9 dB quieter (the workbench measured 9.7) |
 | LFO speed 31 and 62 | vibrato at 4.8 and 10.2 Hz (the workbench measured 5.0 and 10.4 for those controller values) |
+| LFO speed 19 straight after 62 | vibrato at 3.2 Hz. Before the fix it stayed at 10.2: for 16 of the 100 speeds the controller value sent first was the same speed, which the unit ignores |
 | "Hello there. Can you hear me?" spoken | 2.22 s of sound for a 2.3 s phrase, no MIDI dropped, silent afterwards |
 | The same phrase stopped at 0.7 s | 0.6 s of sound, then silence |
 | The same phrase from the standalone plugin's audio callback | 2.12 s of sound; a note afterwards played the plugin's own voice (440 Hz) |
@@ -224,6 +265,55 @@ It silences the unit, starts the plugin's standalone build, plays eight notes in
 Kit hit *timing* is not scored. Across four kits, 82 of 82 hits sounded with no MIDI dropped, and with the 20 ms lookahead most repeats of a voice landed within 1 to 2 ms of that voice's first hit; but some voices showed deviations of 5 to 20 ms that appeared with and without lookahead and that I could not attribute to the plugin or to the measurement (drum voices differ too much in attack for one onset detector).
 
 The editor is tested without a window: `cargo test` lays every tab out, checks its controls are present, clicks them (load a library voice, randomize, load a kit, assign a voice to a kit track) and checks what the editor asks the host to do. It also writes each tab as an SVG to `target/gui/`, a rough picture of the layout for checking without a window.
+
+## Verified on Windows
+
+2026-10-01, Windows 11, FM-1+VA 093, Rust 1.90. Both the released v0.1.0 Windows build and a build of this tree.
+
+| Check | Result |
+|---|---|
+| `cargo test` with the workbench present (`FM1_WORKBENCH`) | 71 of 71, including the sample-for-sample comparison with the workbench's synth in Node and the speech engine against Node |
+| `host_check.py`, released v0.1.0 `.vst3` and local build | all ten checks pass, with the macOS figures: A4 at 440.0 Hz, 2nd harmonic −74 to −5 dB, first sound at 500.1 ms |
+| `synth_check.py --va` | synth within −0.5 to +1.3 dB of the unit (median +0.4), spectra alike 0.973 to 1.000: the macOS table again |
+| `hw_check.py --va`, three runs | all pass: a held note stops when the output shuts down, 20 of 20 kit hits with no MIDI dropped, the phrase spoken for 2.21 s of 2.3 s and stopped when cut short, the standalone build speaks it from its audio callback (2.21 s), volume 100 to 32 is 9.9 to 10.0 dB, LFO at 4.8 and 10.2 Hz, speed 19 after 62 at 3.2 Hz |
+| Sender speed (`examples/send_rate`) | 156 parameter messages in 20 ms, 95 in 18 ms (0.13 to 0.19 ms each) through WinMM |
+
+What Windows needed:
+
+- **A phrase asked for just before the unit connected was never spoken.** On Windows the MIDI port opens after the first audio blocks, so the plugin starts on the built-in synth and hands over a moment later; the hand-over cancelled a phrase that was still waiting to start. It now carries the request across (and `FM1_SPEAK` waits one second, so the phrase does not start behind the first voice load). This was a fault in the plugin, not only in the test. The released v0.1.0 has it.
+- **The checks**: they point the examples at this checkout (`FM1_WORKBENCH`), never hold the FM-1's MIDI output while the plugin needs it (Windows gives it to one program at a time), read the examples' output as UTF-8, and find the kit's hits by the best-fitting grid.
+- **The standalone build** must be given the output device's own rate and period (`--backend wasapi --sample-rate 48000 --period-size 1056` on the test machine). With any other it falls back to a dummy backend that does not run in real time. `hw_check.py` finds the values by trying.
+- **pedalboard** cannot scan the bundle folder on Windows but loads the module inside it; `host_check.py` does that. Loading takes about a minute.
+- **A `package.json` with `"type": "module"` in a folder above the workbench** made the synth comparison fail in Node with a broken pipe. The test now runs the script as a browser does instead of `require`-ing it.
+
+Not checked on Windows: notes played into the standalone build, and the plugin's own voice returning after speech (both need a virtual MIDI port, which Windows lacks; install loopMIDI and name a port `FM1 VST Test` to run them), and CLAP. FL Studio and the editor window are covered in the next section.
+
+### In FL Studio on Windows
+
+2026-10-01, FL Studio 26.1.6 on Windows 11, the plugin copied to `C:\Program Files\Common Files\VST3\`, found by FL's fast scan (Browser > Plugin database > Installed, right-click, "Refresh plugin list") and dragged onto the Channel rack. Driven through the FL-MCP bridge's file transport (`examples/fm1_controller_in_fl.py` there) while recording the FM-1's USB audio, with the unit's effects off:
+
+| Check | Result |
+|---|---|
+| The editor opens | "FM-1 connected", the voice editor drawn, the library loaded (34,764 voices) |
+| FL lists the plugin's parameters | 175 named, automatable ones: the 145 voice parameters, the 24 effects, Control Effects, Panic, Resend Voice, Kit Mode, Volume, Speech Mode. The channels, Kit Lookahead, FM-1+VA Firmware and Sound are not automatable and are set in the editor |
+| A note played through FL reaches the FM-1 | -26.1 to -26.7 dBFS at 440.5 Hz; -99.7 dBFS (the input's floor) after note-off |
+| `OP1 Level` to 0, then back to 99 | silent, then -26.3 dBFS |
+| `OP2 Level` raised | 2nd harmonic from -96 dB to +7 dB relative to the fundamental |
+| `Transpose` +12 | 880.5 Hz |
+| `Transpose` moved back while a note was held | the note still ended: -99.7 dBFS afterwards |
+| `Panic` during a 4-second note | -26.3 dBFS held, -99.7 dBFS after |
+| A voice clicked in the editor's library reaches the host parameters | all 145 parameters read back from FL equal the library's "BASS 2" (ROM1A #16); it then played at -34.8 dBFS |
+| **Init** in the editor | the six checks above passed again on the init voice |
+
+Two things to know on Windows:
+
+- **The workbench is found through your home folder or the path file, and a path file written from a packaged app is not seen.** Windows gives a Store/MSIX-packaged program (and the shells it starts) a private copy of `%APPDATA%`, so a `workbench-path.txt` or `debug` file created from such a shell lands in `%LOCALAPPDATA%\Packages\<app>\LocalCache\Roaming\FM-1 Controller\` and the plugin inside a normally started DAW never sees it. Create the file from Explorer or a normal terminal, or put the workbench (or a junction to it: `mklink /J %USERPROFILE%\fm1-workbench C:\path\to\workbench`) in your home folder.
+- **FL Studio's own ASIO driver cannot read the FM-1's audio input.** The unit offers one capture format, 24-bit at 44.1 kHz (Windows shows its Default Format locked). Through "FL Studio ASIO" (v1.05) a mixer track fed from it shows a full-scale square wave for any signal that is not silence: the same at unit volume 93 and at 6, silent only at 0, while Windows' own capture of the same note read -40 dBFS and clean. No level or filter setting helps. With **ASIO4ALL** 2.22 (enable "FM-1 Audio" and its In pin, and the output device, in its panel) the same input arrives as the sine it is. FL then reports input 209 + output 161 samples at a 64-sample buffer (about 8 ms through FL, no underruns in a 12 s tone), against 2,790 samples of input latency before. ASIO4ALL takes its devices exclusively: other programs cannot use them while FL has it open.
+- **A unit effect left on makes notes ring on.** With the unit's reverb or delay still switched on from an earlier session, a 0.8 s note sounded for 1.7 s and Panic appeared not to silence it. The plugin leaves the unit's effects alone unless **Control Effects** is on.
+
+FL's display text for a parameter set through its scripting API is the previous value until the next read, as on macOS. Not yet checked in FL on Windows: kit mode, speech, the FM-1+VA switch and Volume, saving and reopening a project, notes from a pattern, automation clips, and the built-in synth's sound.
+
+Seen but not explained: in the "Acoustic" kit the 30 Hz kick and the hat are 4 to 18 dB quieter the first time round than on later rounds, at any lookahead from 0 to 60 ms, while the other three tracks repeat within 0.4 dB. The unit's low end also reads lower through the Windows audio input than on macOS (−12 dB at 33 Hz against −1.4), so `synth_check.py`'s low-note table is not comparable there.
 
 ## Verified in FL Studio
 
@@ -282,6 +372,7 @@ GNU General Public License, version 3: see `LICENSE` and `NOTICE.md` at the top 
 | `src/library.rs` | Finds the workbench folder; loads the locally built `index.json` and `kits.json`; search |
 | `src/voicegen.rs` | Randomize, mutate, morph (ported from the workbench's `app.js`) |
 | `src/kit.rs` | Drum kits, drum macros, the per-key table the audio thread plays |
+| `src/beat.rs` | Beat-linked effects: the beat clock, duck, gate, filter pump, and delay and LFO sync |
 | `src/speech.rs` | Speech: the embedded engine and its thread, phrases, and the audio thread's runner |
 | `src/speech_glue.js` | Builds a phrase with the workbench's `speech.js`, as its Speech tab does |
 | `src/platform.rs` | Home and support folders and the clipboard, per operating system |
@@ -295,6 +386,9 @@ GNU General Public License, version 3: see `LICENSE` and `NOTICE.md` at the top 
 | `examples/play_voice.rs` | Sends a library voice in one burst and plays it |
 | `examples/speak.rs` | Speaks a phrase on the unit through the plugin's runner |
 | `examples/render.rs` | Renders a voice on the built-in synth to a WAV file |
+| `examples/send_rate.rs` | Times the MIDI sender on a burst of parameter messages |
+| `examples/beat_play.rs` | Holds a note and ducks or gates it as the plugin does, for `beat_check.py` |
 | `hw_check.py` | Runs the hardware checks and scores the recordings |
 | `host_check.py` | Loads the built plugin in a VST3 host and measures the built-in synth |
 | `synth_check.py` | Compares the built-in synth with the unit: level, spectrum, low end |
+| `beat_check.py` | Records the unit while `beat_play` runs: how deep the dips are and where they fall |

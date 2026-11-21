@@ -12,7 +12,9 @@ not re-uploaded.
 import argparse, gzip, hashlib, json, pathlib, subprocess, sys, time, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).parent
-SKIP = {'test_dx7.cjs'}
+SKIP = {'test_dx7.cjs', 'test_tuning.cjs', 'test_fmx.cjs', 'test_band.cjs', 'test_speech.cjs', 'test_play.cjs', 'test_kalimba.cjs',
+        'test_organ.cjs', 'test_patgen.cjs', 'test_clock.cjs', 'test_knobs.cjs', 'test_unit.cjs', 'test_additive.cjs', 'test_grains.cjs',
+        'test_output.cjs', 'test_review_routes.cjs'}
 
 # Security headers for every file. The app has no inline scripts/styles or third-party hosts; the timer Worker is a
 # blob: URL and the favicon a data: URI. Web MIDI is allowed for this origin only.
@@ -92,6 +94,9 @@ def main():
         {'glob': '/library/**', 'headers': {'Cache-Control': 'public, max-age=3600'}},
         {'glob': '/speech/**', 'headers': {'Cache-Control': 'public, max-age=3600'}},
         {'glob': '**/*.@(js|css|html)', 'headers': {'Cache-Control': 'no-cache'}},
+        # Globs are matched against the request path, not the file served, so the root needs its own rule: without
+        # it '/' gets Hosting's default max-age=3600 and a browser can pair an hour-old page with new scripts.
+        {'glob': '/', 'headers': {'Cache-Control': 'no-cache'}},
     ]}})['name']
 
     base = pathlib.Path(a.dir)

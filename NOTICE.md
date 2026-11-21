@@ -70,6 +70,34 @@ made by `speech/build_units.py` from speech produced by the Windows SAPI voice "
 The voice itself belongs to Microsoft and is subject to its licence terms; the measurements are included for use with
 this project, and can be rebuilt from another voice with the same script.
 
+### Tables from the Music Synthesizer for Android and Dexed
+
+The Software FM-1 (`app/fm1-synth.js`, its Kotlin port in `android/` and its Rust port in `vst/src/synth.rs`) uses two
+tables of DX7 behaviour from the Music Synthesizer for Android (msfa) as carried in
+[Dexed](https://github.com/asb2m10/dexed): the velocity table and the table of LFO speeds. msfa is Copyright 2012-2013
+Google Inc. and licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+
+### Engines of other FM-1 firmwares
+
+`app/cz.js` is a port of the engine of fm1-cz (`firmware/src/cz.c`, `cz_sysex.c`, `cz_presets.c`, `cz_tables.h`),
+GPL-3.0-only, whose phase-distortion core is from [Felucca](https://github.com/hugelton/Felucca) 1.6.1
+(`firmware/src/eng_phase.c`, Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments, GPL-3.0-only, a
+port of CrispyZebra's oscillator). `app/cas.js` is a port of the engine of CAS I/O TONE for the FM-1
+(`firmware/src/cas_engine.c`, `cas_tables.h`), GPL-3.0-only. Both are built on [Dinghy](https://github.com/zvenson/dinghy)
+(GPL-3.0). The Melodee FM6 profile of `app/fm1-synth.js` follows [Melodee](https://github.com/keremimo/melodee)
+(GPL-3.0-only, Copyright (C) 2026 Kerem Kilic (Ellic Studio), portions Leo Kuroshita, Hügelton Instruments; after
+msfa and Dexed): its MARK I and OPL renderers' tables are made by the formulas of its `tools/gen_tables.py`.
+
+## Other projects this one learned from
+
+`fm1_readback.py` uses the read messages of baud girl's FM-1+VA firmware (https://baudgirl.com/work/FM-1+VA) as
+described by [Virtual FM-1](https://github.com/jbschooley/Virtual-FM-1) (GPL-3.0-or-later), which also located the edit
+buffer on FM-1_093. The identity query is the updater's, documented by
+[aroum/fm1-custom-fw](https://github.com/aroum/fm1-custom-fw),
+[AL-255/FM-1-RE](https://github.com/AL-255/FM-1-RE) and
+[ip2k/mvave-fm1-open-firmware](https://github.com/ip2k/mvave-fm1-open-firmware). The research notes of
+[fm1-editor.com](https://github.com/benny-sparra/fm1-dx7-patch-importer) pointed to the controllers the firmware reads.
+
 ## Data not included
 
 DX7 patch banks are not distributed with this project: most collections in circulation have no clear redistribution

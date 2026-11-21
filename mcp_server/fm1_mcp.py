@@ -8,6 +8,10 @@ Design rules come from measurements on the hardware (see FINDINGS.md):
   - there is no MIDI master volume; distortion with gain 0 + its Level knob works as an output trim
   - the FM-1 matches a note-off using the transpose in effect at note-OFF time (a TRNP change while a note is held
     leaves it hanging), so the device's TRNP stays at 24 and each voice's transpose shifts the note numbers instead
+  - the unit says which firmware it runs, and FM-1+VA can be read back (fm1_readback.py): a voice that was sent is
+    compared with what the unit holds, and the voice of a preset selected on the unit is read instead of assumed
+  - on FM-1+VA the LFO speed and delay only reach the running LFO as CC 76 and 78, and a controller that repeats the
+    stored value is ignored: each is sent after the controller of a neighbouring speed
 """
 import base64, functools, json, pathlib, sys, threading, time, wave
 
@@ -20,6 +24,7 @@ import sounddevice as sd
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import dx7  # noqa: E402
+import fm1_readback as rb  # noqa: E402
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
@@ -61,6 +66,9 @@ class Device:
         self.stop_flag = threading.Event()      # stop token of the current/most recent run (each run gets its own)
         self.held = {}                  # note as played -> key actually sent
         self.trn = 0                    # transpose of the loaded voice, applied to note numbers
+        self.inp = None                 # MIDI input, for the unit's answers
+        self.ident = None               # what the unit said it runs, asked once per connection
+        self.lfo = {}                   # CC 76 / 78 -> the speed / delay last sent that way (FM-1+VA)
 
     # ---- ports ----
     def out(self):
@@ -70,8 +78,63 @@ class Device:
                 if not name:
                     raise RuntimeError('FM-1 MIDI output not found — is it plugged in?')
                 self.port = mido.open_output(name)
-                self.dev = None
+                self.dev, self.ident, self.lfo = None, None, {}
             return self.port
+
+    def firmware(self):
+        """{'name': 'FM-1_093', 'va': True, ...}, or None if the unit does not answer."""
+        with self.lock:
+            out = self.out()
+            if self.inp is None or self.inp.closed:
+                name = next((n for n in mido.get_input_names() if 'FM-1' in n), None)
+                if not name:
+                    return None
+                self.inp = mido.open_input(name)
+            if self.ident is None:
+                self.ident = rb.identify(out, self.inp) or {}      # {}: asked, no answer
+            return self.ident or None
+
+    def va(self):
+        ident = self.firmware()
+        return bool(ident and ident['va'])
+
+    def read_back(self):
+        """The unit's edit buffer (156 values) and selected preset, FM-1+VA only; raises ReadbackError otherwise."""
+        with self.lock:
+            ident = self.firmware()
+            if ident is None:
+                raise rb.ReadbackError('the FM-1 did not answer the identity query')
+            return rb.read_edit_buffer(self.out(), self.inp, ident), rb.current_preset(self.out(), self.inp, ident)
+
+    def verify(self):
+        """After a voice was sent: does the unit hold it? None when it cannot be read back."""
+        if self.dev is None or not self.va():
+            return None
+        try:
+            got = self.read_back()[0]
+        except rb.ReadbackError as e:
+            return f'could not read back: {e}'
+        wrong = [dx7.param_name(p) for p in range(156) if got[p] != self.dev[p]]
+        return 'identical' if not wrong else f'{len(wrong)} values differ on the unit: ' + ', '.join(wrong[:12])
+
+    def adopt(self):
+        """Take the unit's edit buffer as the voice (FM-1+VA). Its transpose stays in the unit, so notes are not shifted."""
+        got, slot = self.read_back()
+        with self.lock:
+            self.dev, self.trn, self.lfo = got, 0, {}
+            self.voice_name = bytes(got[145:155]).decode('ascii', 'replace').strip()
+        return got, slot
+
+    def sync_lfo(self):
+        """FM-1+VA: LFO speed and delay as CC 76 / 78, each after the controller of a neighbouring value."""
+        if self.dev is None or not self.va():
+            return
+        for p, c in ((137, 76), (138, 78)):
+            v = self.dev[p]
+            if self.lfo.get(c) != v:
+                for x in (v + 1 if v < 99 else v - 1, v):
+                    self.cc(self.ch, c, round(x * 127 / 99))
+                self.lfo[c] = v
 
     def send(self, msg):
         with self.lock:                  # tools run in worker threads; keep each message whole and ordered
@@ -95,15 +158,18 @@ class Device:
                 n += 1
             self.dev = want
             self.voice_name = name or bytes(want[145:155]).decode('ascii', 'replace').strip()
+            self.sync_lfo()
         return n
 
     def set_param(self, i, v):
-        if i == 144:
-            self.trn = v - 24; return  # transpose = note shift
+        if i == 144:                    # transpose = note shift, on top of the unit's own (24 unless read from it)
+            self.trn = v - (self.dev[144] if self.dev is not None else 24); return
         with self.lock:
             self.send(mido.Message('sysex', data=[0x43, 0x10 | self.ch, (i >> 7) & 3, i & 127, v & 127]))
             if self.dev is not None:
                 self.dev[i] = v
+                if i in (137, 138):
+                    self.sync_lfo()
 
     # ---- notes ----
     def note_on(self, n, v):
@@ -122,6 +188,8 @@ class Device:
             for n in range(128):
                 self.send(mido.Message('note_off', channel=ch, note=n))
             self.send(mido.Message('control_change', channel=ch, control=64, value=0))
+            self.send(mido.Message('control_change', channel=ch, control=1, value=0))
+            self.send(mido.Message('pitchwheel', channel=ch, pitch=0))
         self.held.clear()
 
     def cc(self, ch, cc, v):
@@ -281,11 +349,19 @@ def blocking_tool(fn):
 
 @blocking_tool
 def fm1_status() -> dict:
-    """Ports, current voice, and a 0.3 s audio level reading from the FM-1."""
+    """Ports, firmware, current voice (on FM-1+VA: whether the unit still holds it), and a 0.3 s audio level reading
+    from the FM-1."""
     out = {'midi_out': next((n for n in mido.get_output_names() if 'FM-1' in n), None),
            'midi_in': next((n for n in mido.get_input_names() if 'FM-1' in n), None),
            'key_channel': dev.ch + 1, 'fx_channel': dev.fx_ch + 1, 'voice': dev.voice_name,
            'voice_known': dev.dev is not None, 'library_size': len(library())}
+    try:
+        ident = dev.firmware()
+        out['firmware'] = ident['name'] if ident else None
+        if ident and ident['va']:
+            out['voice_on_unit'] = dev.verify() if dev.dev is not None else 'not read yet (fm1_read_voice)'
+    except Exception as e:
+        out['firmware_error'] = str(e)
     try:
         out['audio_now'] = Audio.analyse(Audio.record_during(lambda: time.sleep(0.3)))
     except Exception as e:
@@ -307,13 +383,16 @@ def fm1_search_voices(query: str = '', category: str = '', limit: int = 20) -> l
 
 @blocking_tool
 def fm1_load_voice(voice: str, audition: bool = True) -> dict:
-    """Load a library voice ('#id' or name) into the FM-1 (via parameter diffs) and optionally play a test note."""
+    """Load a library voice ('#id' or name) into the FM-1 (via parameter diffs) and optionally play a test note.
+    read_back: on FM-1+VA the unit's edit buffer is read and compared with what was sent ('identical'); None on
+    M-VAVE firmware, which cannot be read."""
     rec = find_voice(voice)
     vced = vced_of(rec)
     n = dev.set_voice(vced, rec['name'])
     if audition:
         time.sleep(0.02); dev.note_on(60, 100); time.sleep(0.5); dev.note_off(60)
-    return {'loaded': rec['name'], 'id': f"#{rec['id']}", 'bank': rec['bank'], 'params_sent': n, **voice_summary(vced)}
+    return {'loaded': rec['name'], 'id': f"#{rec['id']}", 'bank': rec['bank'], 'params_sent': n, 'read_back': dev.verify(),
+            **voice_summary(vced)}
 
 
 @server.tool()
@@ -321,13 +400,14 @@ def fm1_get_voice(full: bool = False) -> dict:
     """Describe the voice currently in the FM-1 (as sent by this server). full=True returns every parameter by name."""
     if dev.dev is None:
         return {'error': 'voice unknown — load one with fm1_load_voice or fm1_init_voice first'}
-    out = voice_summary(dev.dev[:144] + [dev.trn + 24] + dev.dev[145:])
+    trnp = max(0, min(48, dev.dev[144] + dev.trn))         # the unit's own transpose (24 unless read from it) + the note shift
+    out = voice_summary(dev.dev[:144] + [trnp] + dev.dev[145:])
     if full:
-        out['params'] = {dx7.param_name(i): (dev.trn + 24 if i == 144 else dev.dev[i]) for i in range(145)}
+        out['params'] = {dx7.param_name(i): (trnp if i == 144 else dev.dev[i]) for i in range(145)}
     return out
 
 
-@server.tool()
+@blocking_tool
 def fm1_init_voice(preset: str = 'sine') -> dict:
     """Start from a simple voice: 'sine' (1 carrier), 'init' (DX7 INIT VOICE), or 'epiano' (2-op bell/EP starter)."""
     if preset == 'sine':
@@ -340,7 +420,7 @@ def fm1_init_voice(preset: str = 'sine') -> dict:
     vced = dx7.vced_list(v)
     dev.dev = None
     dev.set_voice(vced, v['name'])
-    return voice_summary(vced)
+    return {**voice_summary(vced), 'read_back': dev.verify()}
 
 
 @server.tool()
@@ -409,9 +489,10 @@ def fm1_stop() -> str:
 
 @blocking_tool
 def fm1_panic() -> str:
-    """Release every note (explicit note-offs — the FM-1 ignores All Notes Off) and lift sustain."""
+    """Release every note (explicit note-offs — the FM-1 ignores All Notes Off), lift sustain, centre the pitch bend
+    and zero the mod wheel."""
     dev.panic()
-    return 'all 128 notes released, sustain off'
+    return 'all 128 notes released, sustain off, pitch bend centred, mod wheel 0'
 
 
 @server.tool()
@@ -442,13 +523,92 @@ def fm1_output_trim(level: int = 50) -> dict:
     return {'trim_level': level}
 
 
-@server.tool()
+@blocking_tool
 def fm1_program_change(preset: int) -> str:
-    """Select onboard preset 1-128 (the server then no longer knows the voice contents)."""
+    """Select onboard preset 1-128. On FM-1+VA the preset's voice is then read from the unit, so fm1_get_voice,
+    fm1_set_params and fm1_export_voice work on it; on M-VAVE firmware the server no longer knows the voice."""
     dev.send(mido.Message('program_change', channel=dev.ch, program=max(1, min(128, preset)) - 1))
-    dev.dev = None; dev.voice_name = f'onboard preset {preset}'
-    time.sleep(0.06)                     # the unit is busy ~45 ms after a program change
+    dev.dev = None; dev.voice_name = f'onboard preset {preset}'; dev.trn = 0; dev.lfo = {}
+    time.sleep(0.3)                      # busy ~45 ms after a program change; the edit buffer is the preset by 300 ms
+    try:
+        if dev.va():
+            dev.adopt()
+            return f'preset {preset} selected: "{dev.voice_name}" (voice read from the unit)'
+    except rb.ReadbackError:
+        pass
     return f'preset {preset} selected'
+
+
+@blocking_tool
+def fm1_identify() -> dict:
+    """Ask the FM-1 which firmware it runs. On FM-1+VA also the selected preset (1-128). M-VAVE firmware (FM-1_019
+    and below) answers with its name but cannot be read back."""
+    dev.ident = None
+    ident = dev.firmware()
+    if not ident:
+        return {'error': 'the FM-1 did not answer (is its MIDI input open in another program?)'}
+    out = {'firmware': ident['name'], 'kind': 'FM-1+VA' if ident['va'] else 'M-VAVE', 'can_read_back': ident['va']}
+    if ident['va']:
+        try:
+            with dev.lock:
+                out['selected_preset'] = rb.current_preset(dev.out(), dev.inp, ident) + 1
+        except rb.ReadbackError as e:
+            out['read_error'] = str(e)
+    return out
+
+
+@blocking_tool
+def fm1_read_voice(adopt: bool = True, full: bool = False) -> dict:
+    """FM-1+VA: read the voice the unit holds right now (its edit buffer, unsaved edits included) and the selected
+    preset. differs_from_server lists the parameters where the unit and this server's idea of the voice disagree
+    (someone turned a knob, another program sent something, a preset was selected on the unit). adopt=True makes the
+    unit's voice the server's voice, so fm1_get_voice / fm1_set_params / fm1_export_voice continue from it."""
+    before = dev.dev
+    try:
+        got, slot = dev.adopt() if adopt else dev.read_back()
+    except rb.ReadbackError as e:
+        return {'error': str(e)}
+    out = {'selected_preset': slot + 1, 'operators_on': f'{got[155]:06b}', **voice_summary(got)}
+    if before is not None:
+        out['differs_from_server'] = [dx7.param_name(p) for p in range(156) if got[p] != before[p]]
+    if full:
+        out['params'] = {dx7.param_name(p): got[p] for p in range(145)}
+    return out
+
+
+@blocking_tool
+def fm1_read_preset(preset: int) -> dict:
+    """FM-1+VA: read stored preset 1-128 from the unit without selecting it (name, algorithm, operators; whether it
+    is an FM or a Virtual Analog preset)."""
+    slot = max(1, min(128, preset)) - 1
+    try:
+        with dev.lock:
+            if not dev.va():
+                return {'error': "only FM-1+VA can be read back"}
+            voice, record = rb.read_preset(dev.out(), dev.inp, slot)
+    except rb.ReadbackError as e:
+        return {'error': str(e)}
+    return {'preset': slot + 1, 'engine': 'Virtual Analog' if record[18] == 0x5A else 'FM', **voice_summary(dx7.vmem_to_vced(voice))}
+
+
+@server.tool()
+def fm1_pitch_bend(semitones: float = 0.0) -> dict:
+    """Bend the pitch of every sounding and following note, -12 to +12 semitones (0 = centre). Measured on the unit:
+    linear, acts within a few ms, and moves fixed-frequency operators as well as ratio ones."""
+    st = max(-12.0, min(12.0, float(semitones)))
+    value = max(-8192, min(8191, round(st / 12 * 8192)))
+    dev.send(mido.Message('pitchwheel', channel=dev.ch, pitch=value))
+    return {'semitones': st, 'pitchwheel': value}
+
+
+@server.tool()
+def fm1_mod_wheel(value: int = 0) -> dict:
+    """Mod wheel (CC 1), 0-127: adds LFO vibrato to sounding and following notes, as deep as the voice's pitch
+    sensitivity (LPMS) allows; it moves ratio-mode operators only. With a square LFO at speed 0 (LFW 3, LFS 0) the
+    'vibrato' is a steady offset of about -7.3 cents per step at LPMS 7 for the first 7.7 s of the LFO's cycle."""
+    v = max(0, min(127, int(value)))
+    dev.cc(dev.ch, 1, v)
+    return {'mod_wheel': v}
 
 
 @blocking_tool

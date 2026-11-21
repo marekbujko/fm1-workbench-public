@@ -12,6 +12,7 @@ use nih_plug_egui::egui::{self, Color32, RichText};
 use nih_plug_egui::create_egui_editor;
 
 use crate::algo;
+use crate::beat;
 use crate::dx7::{self, Voice};
 use crate::kit::{Kit, Track};
 use crate::library::{self, Filter, Library, State, TAGS};
@@ -34,6 +35,7 @@ enum Tab {
     Effects,
     Kit,
     Speech,
+    Beat,
 }
 
 struct Gui {
@@ -198,6 +200,7 @@ impl Gui {
                     (Tab::Effects, "Effects"),
                     (Tab::Kit, "Drum kit"),
                     (Tab::Speech, "Speech"),
+                    (Tab::Beat, "Beat"),
                 ] {
                     ui.selectable_value(&mut self.tab, tab, label);
                 }
@@ -209,6 +212,7 @@ impl Gui {
                 Tab::Effects => self.effects_tab(ui, setter),
                 Tab::Kit => self.kit_tab(ui, setter),
                 Tab::Speech => self.speech_tab(ui, setter),
+                Tab::Beat => self.beat_tab(ui, setter),
             });
         });
     }
@@ -503,6 +507,84 @@ impl Gui {
             self.audition();
         }
         ui.label("Levels and envelopes blend; the algorithm, ratios and switches change at the midpoint.");
+    }
+
+    /// Effects in time with the host: see `beat`.
+    fn beat_tab(&mut self, ui: &mut egui::Ui, setter: &ParamSetter) {
+        let params = self.params.clone();
+        ui.label(
+            "Effects in time with the host's tempo. While the transport is stopped the plugin counts the beat itself, so a part played by hand still moves in time.",
+        );
+        ui.add_space(8.0);
+        let rates = beat::DIVISIONS.len() as i32 - 1;
+        egui::Grid::new("beat").num_columns(7).striped(true).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Duck");
+            ui.label("Every");
+            drag(ui, setter, &params.duck_rate, rates);
+            ui.label("Depth");
+            drag(ui, setter, &params.duck_depth, 100);
+            ui.label("Release");
+            drag(ui, setter, &params.duck_release, 100);
+            ui.end_row();
+
+            ui.label("Gate");
+            ui.label("Pattern");
+            drag(ui, setter, &params.gate, beat::GATES.len() as i32 - 1);
+            ui.label("Depth");
+            drag(ui, setter, &params.gate_depth, 100);
+            ui.end_row();
+
+            ui.label("Filter pump");
+            ui.label("Every");
+            drag(ui, setter, &params.pump_rate, rates);
+            ui.label("Depth");
+            drag(ui, setter, &params.pump_depth, 107);
+            ui.end_row();
+
+            ui.label("Delay sync");
+            ui.label("Echo");
+            drag(ui, setter, &params.delay_sync, rates);
+            ui.end_row();
+
+            ui.label("LFO sync");
+            ui.label("Cycle");
+            drag(ui, setter, &params.lfo_sync, rates);
+            ui.end_row();
+        });
+        ui.add_space(10.0);
+        let (va, fx) = (params.firmware_va.value(), params.control_fx.value());
+        // Each on its own wrapped line: a grid would make the tab as wide as its longest sentence.
+        let needs = |ui: &mut egui::Ui, ready: bool, text: &str| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(if ready { GOOD } else { BAD }, if ready { "ready" } else { "needs" });
+                ui.label(text);
+            });
+        };
+        let on = |index: usize| matches!(params.fx.get(index), Some(Fx::Switch(on)) if on.value());
+        needs(
+            ui,
+            va || (fx && on(12)),
+            "Duck and Gate: the FM-1+VA firmware switch (they move its master volume), or on stock firmware Control Effects with the distortion on as an output trim (they move its Level, 21 dB down at most).",
+        );
+        needs(
+            ui,
+            fx && on(0),
+            "Filter pump: Control Effects and the Filter on. It closes the cutoff on the beat by Depth steps and opens again over the duck's Release.",
+        );
+        needs(
+            ui,
+            fx && on(8),
+            "Delay sync: Control Effects and the Delay on. The echo is the note length chosen, halved or doubled into the unit's 100 to 801 ms.",
+        );
+        needs(
+            ui,
+            va,
+            "LFO sync: the FM-1+VA firmware switch. The voice's LFO speed becomes the one nearest to one cycle per note length; its phase is the unit's own.",
+        );
+        ui.add_space(6.0);
+        ui.label(
+            "The unit does not jump to a new volume: it waits about 40 ms and then moves at a fixed speed, its whole range in about 125 ms. So a duck is sent early enough to be at the bottom on the beat, and a gate's edges early enough for their mid-points to sit on the grid. A full duck reaches about 28 dB. Faster than eighth notes at 120 BPM, a gate no longer gets back to full level between steps. The built-in synth follows the same controllers at once.",
+        );
     }
 
     fn effects_tab(&mut self, ui: &mut egui::Ui, setter: &ParamSetter) {
@@ -1070,6 +1152,7 @@ mod tests {
             ("Generate", "generate", vec!["Randomize", "Mutate", "Set A = current", "A to B"]),
             ("Effects", "effects", vec!["Filter", "Phaser", "Cutoff", "LP", "Room", "Use distortion as output trim", "FM-1+VA", "Volume"]),
             ("Drum kit", "kit", vec!["Kit mode: each key plays its own track's voice", "Load kit", "Test kit"]),
+            ("Beat", "beat", vec!["Duck", "Gate", "Filter pump", "Delay sync", "LFO sync", "Off", "60 %", "needs"]),
         ] {
             rig.click(tab);
             rig.dump(name);

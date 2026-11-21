@@ -16,6 +16,8 @@ dumps/
 
 # Personal deploy settings (project id, Google account)
 .deploy.local.json
+# Which note each pad of your keyboard sends (flkey.py --learn-pads)
+.flkey.local.json
 firmware/
 
 # Your own DX7 patch banks and what is built from them (see "Voices" in README.md). Not distributed

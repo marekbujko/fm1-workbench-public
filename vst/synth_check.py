@@ -16,6 +16,7 @@ voice and sounds it for about a minute. Voices reach the unit as single-paramete
 and the unit's master volume (CC 7) is set to full for the run and back to 100 afterwards.
 """
 
+import os
 import subprocess
 import sys
 import time
@@ -27,6 +28,8 @@ import sounddevice as sd
 
 SR = 44100
 BUILD = Path(__file__).parent / "target" / "release" / "examples"
+# The examples look for the library as the plugin does; default to the checkout this script is in.
+os.environ.setdefault("FM1_WORKBENCH", str(Path(__file__).resolve().parent.parent))
 OUT = Path(__file__).parent / "target" / "synth_check.wav"
 VOICES = [0, 10, 13, 21, 26, 15, 5, 23]
 LOW_NOTES = [0, 6, 12, 18, 24, 30, 36, 48, 60]
@@ -67,14 +70,16 @@ def main():
     name = next((n for n in mido.get_output_names() if "FM-1" in n), None)
     if device is None or name is None:
         sys.exit("FM-1 not found")
-    port = mido.open_output(name)
 
     def record(seconds):
         return sd.rec(int(seconds * SR), samplerate=SR, channels=2, device=device, dtype="float32")
 
+    # Windows lets only one program hold a MIDI output, so this script never keeps the port open
+    # while examples/play_voice (the plugin's own MIDI code) needs it.
     if va:
-        port.send(mido.Message("control_change", channel=0, control=7, value=127))
-        time.sleep(0.1)
+        with mido.open_output(name) as port:
+            port.send(mido.Message("control_change", channel=0, control=7, value=127))
+            time.sleep(0.1)
 
     print(f"{'voice':<12} {'unit dBFS':>9} {'synth dBFS':>10} {'synth louder by':>16} {'spectrum':>9}")
     gaps = []
@@ -83,6 +88,8 @@ def main():
         time.sleep(0.3)
         played = subprocess.run([BUILD / "play_voice", str(index), "60"], capture_output=True, text=True)
         sd.wait()
+        if played.returncode != 0:
+            sys.exit(f"examples/play_voice failed: {played.stderr.strip().splitlines()[0] if played.stderr.strip() else played.returncode}")
         unit, soft = take.mean(axis=1).astype(np.float64), synth(index, 60, 1.2, va)
         unit, soft = unit[onset(unit):], soft[onset(soft):]
         a, b = unit[int(0.05 * SR):int(0.6 * SR)], soft[int(0.05 * SR):int(0.6 * SR)]
@@ -93,6 +100,7 @@ def main():
         time.sleep(1.2)
     print(f"synth louder by: median {np.median(gaps):.2f} dB, from {min(gaps):.1f} to {max(gaps):.1f}\n")
 
+    port = mido.open_output(name)
     # The init voice with operator 1 audible, then low notes.
     init = []
     for op in range(6, 0, -1):

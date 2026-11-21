@@ -1,6 +1,18 @@
-"""Smoke-test the deployed site against the real FM-1: MIDI connect, library + kits load, drum pattern plays
-(verified by recording the unit's USB audio), player demo parses. Usage: python test_live_site.py [url]"""
-import sys, time, numpy as np
+"""Public-site smoke test: python test_live_site.py [url] (Node + Playwright, no hardware or private library).
+Use --hardware explicitly for the original USB MIDI/audio check (Python Playwright + the FM-1 required).
+"""
+import pathlib, sys
+
+if '--hardware' not in sys.argv:
+    import json, os, subprocess
+    from deploy_hosting import SECURITY_HEADERS
+    root = pathlib.Path(__file__).resolve().parent
+    url = sys.argv[1] if len(sys.argv) > 1 else 'https://fm1-workbench.web.app'
+    env = {**os.environ, 'FM1_SMOKE_HEADERS': json.dumps(SECURITY_HEADERS)}
+    sys.exit(subprocess.run(['node', str(root / 'tools' / 'smoke_web.cjs'), url], env=env).returncode)
+
+sys.argv.remove('--hardware')
+import time, numpy as np
 from playwright.sync_api import sync_playwright
 from fm1 import recording, SR
 
@@ -14,12 +26,8 @@ with sync_playwright() as pw:
     t = time.time(); pg.goto(URL + '/'); print(f'loaded {URL} in {time.time() - t:.1f}s, secure context:', pg.evaluate('isSecureContext'))
     pg.wait_for_function("document.getElementById('midiStatus').textContent.includes('FM-1')", timeout=15000)
     print('MIDI:', pg.inner_text('#midiStatus'))
-    t = time.time(); pg.click('#loadBundled')
-    pg.wait_for_function("document.getElementById('libCount').textContent.split('/')[1]?.trim() > 30000", timeout=180000)
-    print(f'library: {pg.inner_text("#libCount")} ({time.time() - t:.1f}s)')
-    pg.click('button[data-tab=drums]'); pg.wait_for_function("document.querySelectorAll('#kitSel option').length > 0", timeout=15000)
-    print('kits:', pg.evaluate("document.querySelectorAll('#kitSel option').length"))
-    pg.select_option('#kitSel', index=0); pg.click('#kitLoad')
+    print('library:', pg.inner_text('#libCount'), '(user banks are optional)')
+    pg.click('button[data-tab=drums]')             # the built-in starter pattern needs no private library or kit
     with recording(seconds_max=8) as rec:
         time.sleep(0.3); pg.click('#seqPlay'); time.sleep(3.5); pg.click('#seqPlay'); time.sleep(1.0)
     a = rec['audio']; env = np.sqrt(np.convolve(a ** 2, np.ones(220) / 220, 'same'))

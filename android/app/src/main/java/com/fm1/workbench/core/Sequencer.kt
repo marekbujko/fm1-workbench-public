@@ -23,18 +23,111 @@ class Sequencer(private val engine: Engine, private val now: () -> Double, var p
     val marks = ArrayDeque<Mark>()          // step times for the UI playhead
     val flashes = ArrayDeque<Pair<Double, Int>>()   // (time, track) for pad flashes
 
-    private fun stepMs() = 60000.0 / pattern.bpm * (RATES[pattern.rate] ?: 0.25)
+    // ---- MIDI clock (Clock.kt) ----
+    /** "off". "play": pulses, Start and Stop go out while the drums play. "always": the pulses never stop, and the
+     *  drums start on one. "follow": the tempo, the beat, Start and Stop come from the clock that comes in ([clockIn]). */
+    @Volatile var sync = "off"; private set
+    val follower = Clock.Follower()
+    private val clk = Clock.Out()
+    private var clkOn = false
+    private var pulse = 0                    // following: the pulse the next step is on
+    var chainPosition = 0; private set
+    private data class Position(val t: Double, val k: Int, val base: Int, val pattern: Pattern,
+                                val cycle: Map<Int, Int>, val pulse: Int, val chain: Int)
+    private val history = ArrayList<Position>()
+    private var savedPosition: Pair<Position, Int>? = null
+    private var resumePulse: Int? = null
+    /** Whether the clock may go out: to an instrument, not to the Software FM-1. */
+    @Volatile var hardware: () -> Boolean = { true }
+    /** The drums were started or stopped by the clock that comes in. */
+    @Volatile var onTransport: (() -> Unit)? = null
+    val following get() = sync == "follow"
+    fun tempo(): Double = if (following && follower.heard()) follower.bpm() else pattern.bpm.toDouble()
+    private fun clockOut(horizon: Double) {
+        if (!clkOn) return
+        val send = hardware()                                   // (not sent, the pulses still move on in time)
+        for (t in Clock.due(clk, pattern.bpm.toDouble(), horizon)) if (send) engine.planSend(intArrayOf(Clock.PULSE), t)
+    }
+    private val clockProducer = object : Engine.Producer { override fun schedule(horizon: Double) = clockOut(horizon) }
+    fun setSync(mode: String) {
+        synchronized(engine) {
+            if (playing) stop()
+            sync = if (mode in listOf("play", "always", "follow")) mode else "off"
+            engine.detach(clockProducer); clkOn = false
+            if (sync == "always") { clkOn = true; clk.next = now() + 20; engine.start(clockProducer) }
+        }
+    }
+    /** A clock message that came in, with the time it arrived (ms, the engine's clock). */
+    fun clockIn(status: Int, t: Double) {
+        synchronized(engine) {
+            if (!following) return
+            when (status) {
+                Clock.PULSE -> {
+                    follower.pulse(t)
+                    val resumed = resumePulse != null
+                    resumePulse?.let { pulse = follower.n + it; resumePulse = null }
+                    if (playing && (k == 0 || resumed)) engine.start(this)
+                }
+                Clock.START -> { follower.start(now()); stop(); start(fromClock = true); onTransport?.invoke() }
+                Clock.CONTINUE -> { resume(); onTransport?.invoke() }
+                Clock.STOP -> { follower.stop(); stop(forContinue = true); onTransport?.invoke() }
+            }
+        }
+    }
 
-    fun start() = synchronized(engine) {
+    private fun stepMs() = 60000.0 / tempo() * (RATES[pattern.rate] ?: 0.25)
+
+    /** A time on the beat, for the arpeggiator (Play.kt): a beat of the clock that is followed, else when the pattern's
+     *  first step was played at this tempo while the drums play, else null. */
+    fun grid(): Double? = synchronized(engine) {
+        if (following && follower.heard()) follower.at(0) else if (playing && next.isFinite()) next - (k - base) * stepMs() else null
+    }
+
+    /** [fromClock]: a Start came in, and the pattern's first step is the first pulse after it. */
+    fun start(fromClock: Boolean = false) = synchronized(engine) {
         if (playing) return
+        savedPosition = null; history.clear(); resumePulse = null; chainPosition = 0
         playing = true; k = 0; base = 0; next = now() + 60; pending.clear(); cyc.clear(); marks.clear(); flashes.clear()
+        if (following) {
+            // With the clock running, Play starts on its next beat; with none, on the first pulse that comes.
+            val running = !fromClock && follower.alive(now())
+            if (!fromClock && !running) follower.start(now())
+            pulse = if (running) follower.beatAfter(now() + 60) else 0
+            next = Double.POSITIVE_INFINITY
+        } else if (sync == "always") next = Clock.pulseAfter(clk, pattern.bpm.toDouble(), now() + 60)
+        else if (sync == "play") { clkOn = true; clk.next = next }
+        if (clkOn && hardware()) engine.send(intArrayOf(Clock.START), next - 1)
         engine.start(this)
     }
 
-    fun stop() = synchronized(engine) {
-        if (!playing) return
+    fun stop(forContinue: Boolean = false) = synchronized(engine) {
+        if (!playing) { if (!forContinue) savedPosition = null; return }
+        if (forContinue && following) {
+            val s = history.firstOrNull { it.t > now() }
+                ?: Position(next, k, base, pattern, cyc.toMap(), pulse, chainPosition)
+            savedPosition = s to maxOf(0, s.pulse - (follower.n + 1))
+            k = s.k; base = s.base; pattern = s.pattern; chainPosition = s.chain
+            cyc.clear(); cyc.putAll(s.cycle); onPatternChanged?.invoke(pattern)
+        } else savedPosition = null
+        history.clear(); resumePulse = null
         playing = false; pending.clear()
         engine.stop(this)
+        if (clkOn && hardware()) engine.send(intArrayOf(Clock.STOP))
+        if (sync == "play") clkOn = false
+    }
+
+    private fun resume() {
+        if (playing) return
+        follower.cont(reanchor = true)
+        val s = savedPosition
+        if (s == null) { start(fromClock = true); return }
+        savedPosition = null
+        val p = s.first
+        playing = true; k = p.k; base = p.base; pattern = p.pattern; chainPosition = p.chain
+        cyc.clear(); cyc.putAll(p.cycle)
+        next = Double.POSITIVE_INFINITY; resumePulse = s.second
+        pending.clear(); marks.clear(); flashes.clear(); history.clear()
+        engine.start(this)
     }
 
     private fun pickVoice(tr: Track, ti: Int): TrackVoice? {
@@ -63,8 +156,9 @@ class Sequencer(private val engine: Engine, private val now: () -> Double, var p
     }
 
     private fun genStep(k: Int, tBase: Double) {
+        if (following) history += Position(tBase, k, base, pattern, cyc.toMap(), pulse, chainPosition)
         if (k > base && k - base >= pattern.len) chainNext?.invoke()?.let { np ->
-            pattern = np; base = k; cyc.clear(); onPatternChanged?.invoke(np)
+            pattern = np; base = k; chainPosition++; cyc.clear(); onPatternChanged?.invoke(np)
         }
         val kp = k - base                                      // step within the current pattern
         val p = pattern
@@ -95,7 +189,12 @@ class Sequencer(private val engine: Engine, private val now: () -> Double, var p
 
     override fun schedule(horizon: Double) {
         val sd = stepMs()
-        while (next < horizon + 2 * sd + 40) { genStep(k, next); k++; next += sd }
+        if (sync == "play") clockOut(horizon)
+        if (following) {
+            // Each step is on its pulse of the clock that comes in (a 1/16 every six), as far ahead as the pulses foretell.
+            val pp = Math.round(Clock.PPQ * (RATES[pattern.rate] ?: 0.25)).toInt()
+            while (resumePulse == null && follower.heard() && follower.at(pulse) < horizon + sd / 2 + 40) { genStep(k, follower.at(pulse)); k++; pulse += pp; next = follower.at(pulse) }
+        } else while (next < horizon + 2 * sd + 40) { genStep(k, next); k++; next += sd }
         pending.sortBy { it.t }
         var n = 0
         while (n < pending.size && pending[n].t < horizon) n++
@@ -104,6 +203,7 @@ class Sequencer(private val engine: Engine, private val now: () -> Double, var p
             if (h.cc >= 0) engine.planSend(intArrayOf(0xB0 or fxChannel(), h.cc, h.ccVal), h.t)
             else engine.planHit(h.vced, h.note, h.vel, h.t, h.gate) { at -> synchronized(flashes) { flashes.addLast(at to h.ti) } }
         }
+        history.removeAll { it.t <= now() }
     }
 
     /** Hit one track now (pads). */

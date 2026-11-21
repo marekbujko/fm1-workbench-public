@@ -34,12 +34,45 @@ import sounddevice as sd
 
 SR = 44100
 BUILD = Path(__file__).parent / "target" / "release"
+# The examples look for the library and speech.js as the plugin does; default to this checkout.
+os.environ.setdefault("FM1_WORKBENCH", str(Path(__file__).resolve().parent.parent))
+
+
+def virtual_port():
+    """A virtual MIDI output to play notes into the standalone build, or None where the system has
+    none (Windows: WinMM cannot create ports; install loopMIDI and name a port 'FM1 VST Test')."""
+    try:
+        return mido.open_output(PORT, virtual=True)
+    except (NotImplementedError, OSError):
+        name = next((n for n in mido.get_output_names() if PORT in n), None)
+        return mido.open_output(name) if name else None
 PORT = "FM1 VST Test"
 NOTES, STEP, LENGTH = 8, 0.25, 0.06
 # Kit 6 ("Acoustic") has short releases; kit 0's open hat rings for about ten seconds.
 KIT, KIT_HITS, KIT_STEP_MS, KIT_LEAD_MS = 6, 20, 125, 20
 PHRASE = "Hello there. Can you hear me?"
 SILENT_DBFS, MAX_TIMING_MS = -80.0, 3.0
+
+
+def standalone_audio():
+    """Sample rate and period size the standalone build can open the default output with.
+    macOS: 44100 with the default period, as before. Windows (WASAPI, shared mode): the device's own rate, and
+    the period the device hands over: the standalone wrapper refuses any other ("Received N samples, while the
+    configured buffer size is 512") and otherwise falls back to a dummy backend that does not run in real time."""
+    if sys.platform != "win32":
+        return ["--sample-rate", "44100"]
+    import re
+    # The WASAPI device's rate, not the default host API's (MME reports 44100 for a 48000 Hz device).
+    wasapi = next((h for h in sd.query_hostapis() if "WASAPI" in h["name"]), None)
+    device = sd.query_devices(wasapi["default_output_device"]) if wasapi else sd.query_devices(kind="output")
+    rate = str(int(device["default_samplerate"]))
+    args = ["--backend", "wasapi", "--sample-rate", rate]
+    probe = subprocess.Popen([BUILD / "fm1_vst", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, encoding="utf-8", errors="replace")
+    time.sleep(2.5)
+    probe.terminate()
+    found = re.search(r"Received (\d+) samples", probe.communicate()[0])
+    return args + (["--period-size", found.group(1)] if found else [])
 
 
 def midi_out():
@@ -101,7 +134,8 @@ def run_while_recording(device, command, tail):
     with sd.InputStream(
         samplerate=SR, channels=2, device=device, dtype="float32", callback=callback
     ):
-        done = subprocess.run(command, capture_output=True, text=True)
+        # utf-8: the examples print "·", which the Windows default code page would garble
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
         time.sleep(tail)
     return np.concatenate(chunks).mean(axis=1), done.stdout
 
@@ -145,17 +179,22 @@ def main():
         f"{baseline} dBFS",
     )
 
-    out = mido.open_output(PORT, virtual=True)
+    out = virtual_port()
+    if out is None:
+        results["notes through the standalone build"] = (None, "no virtual MIDI port on this system")
+    else:
+        notes_through_standalone(device, out, results)
+    rest_of_checks(device, results)
+
+
+def notes_through_standalone(device, out, results):
     # The standalone wrapper needs the output device's own sample rate.
     plugin = subprocess.Popen(
         [
             BUILD / "fm1_vst",
             "--midi-input",
             PORT,
-            "--sample-rate",
-            "44100",
-            "--period-size",
-            "64",
+            *(["--sample-rate", "44100", "--period-size", "64"] if sys.platform != "win32" else standalone_audio()),
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -197,6 +236,9 @@ def main():
         f"{tail} dBFS after the last note-off",
     )
 
+
+
+def rest_of_checks(device, results):
     time.sleep(0.3)
     holder = subprocess.Popen([BUILD / "examples" / "hold_and_drop"], stdout=subprocess.DEVNULL)
     time.sleep(0.7)
@@ -216,8 +258,14 @@ def main():
     ]
     audio, log = run_while_recording(device, kit_play, 2.0)
     level = envelope(audio)
-    first = int(np.argmax(level > level.max() * 0.05))
     step = int(SR * KIT_STEP_MS / 1000)
+    # Where the hits are: the grid of KIT_HITS windows holding the most sound. Anchoring on the first
+    # sound above a threshold shifts every window by one hit when the first hit is a quiet one (a
+    # 30 Hz kick, 10 dB down through the Windows audio input, made this read 19 of 20).
+    first = max(
+        range(0, max(1, len(level) - KIT_HITS * step), 64),
+        key=lambda start: sum(level[start + i * step : start + i * step + step // 2].sum() for i in range(KIT_HITS)),
+    )
     heard = sum(
         level[max(0, first + i * step - step // 4) : first + i * step + step // 2].max()
         > level.max() * 0.03
@@ -269,7 +317,8 @@ def main():
         )
 
         # The same phrase through the plugin's own audio callback, then a note on its voice.
-        out = mido.open_output(PORT, virtual=True)
+        out = virtual_port()
+        audio_args = standalone_audio()
         chunks = []
 
         def speech_callback(data, frames, when, status):
@@ -279,20 +328,22 @@ def main():
             samplerate=SR, channels=2, device=device, dtype="float32", callback=speech_callback
         ):
             plugin = subprocess.Popen(
-                [BUILD / "fm1_vst", "--midi-input", PORT, "--sample-rate", "44100"],
+                [BUILD / "fm1_vst", *(["--midi-input", PORT] if out else []), *audio_args],
                 env={**os.environ, "FM1_SPEAK": PHRASE},
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             time.sleep(planned + 2.5)
             spoken_samples = sum(len(c) for c in chunks)
-            out.send(mido.Message("note_on", note=69, velocity=100))
-            time.sleep(0.5)
-            out.send(mido.Message("note_off", note=69))
+            if out:
+                out.send(mido.Message("note_on", note=69, velocity=100))
+                time.sleep(0.5)
+                out.send(mido.Message("note_off", note=69))
             time.sleep(0.8)
             plugin.terminate()
             plugin.wait(timeout=5)
-        out.close()
+        if out:
+            out.close()
         audio = np.concatenate(chunks).mean(axis=1)
         level = envelope(audio[:spoken_samples], 0.01)
         loud = np.flatnonzero(level > level.max() * 0.03)
@@ -305,8 +356,9 @@ def main():
         spectrum = np.abs(np.fft.rfft(note * np.hanning(len(note))))
         strongest = float(np.fft.rfftfreq(len(note), 1 / SR)[np.argmax(spectrum)])
         results["plugin's own voice is back after speech"] = (
-            rms_db(note) > SILENT_DBFS and abs(strongest - 440) < 5,
-            f"note at {rms_db(note)} dBFS, strongest partial {strongest:.0f} Hz (init voice: 440)",
+            None if out is None else rms_db(note) > SILENT_DBFS and abs(strongest - 440) < 5,
+            "no virtual MIDI port on this system" if out is None
+            else f"note at {rms_db(note)} dBFS, strongest partial {strongest:.0f} Hz (init voice: 440)",
         )
 
     if "--va" in sys.argv:
@@ -314,7 +366,9 @@ def main():
         # 5.0 Hz and 80 at 10.4 Hz. LFO speeds 31 and 62 scale to those controller values.
         va_check = BUILD / "examples" / "va_check"
         takes = {}
-        for speed, volume in ((31, 100), (31, 32), (62, 100)):
+        # Speed 19 comes last, after 62: its controller value and the next one are both speed 19,
+        # and the unit ignores a controller that repeats the speed it holds (3.1 Hz when followed).
+        for speed, volume in ((31, 100), (31, 32), (62, 100), (19, 100)):
             audio, _ = run_while_recording(device, [va_check, str(speed), str(volume)], 0.4)
             takes[speed, volume] = vibrato(audio)
         drop = round(takes[31, 100][0] - takes[31, 32][0], 1)
@@ -326,6 +380,11 @@ def main():
         results["FM-1+VA: LFO speed follows the voice"] = (
             abs(slow - 5.0) < 1.0 and abs(fast - 10.4) < 1.5,
             f"vibrato at {slow} Hz and {fast} Hz (the workbench measured 5.0 and 10.4)",
+        )
+        awkward = takes[19, 100][1]
+        results["FM-1+VA: a speed whose next controller value is the same speed"] = (
+            abs(awkward - 3.1) < 1.0,
+            f"speed 19 after 62: vibrato at {awkward} Hz (3.1 when followed, {fast} when ignored)",
         )
 
     for name, (passed, detail) in results.items():

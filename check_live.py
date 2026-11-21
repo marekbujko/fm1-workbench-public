@@ -1,10 +1,10 @@
 """Compare the deployed site with the local app/ folder and with a git ref (default origin/main).
 Usage: python check_live.py [git-ref] [url]"""
 import hashlib, pathlib, subprocess, sys, urllib.request
+from deploy_hosting import SKIP            # the files a deploy leaves out (the Node self-tests)
 
 REF = sys.argv[1] if len(sys.argv) > 1 else 'origin/main'
 URL = (sys.argv[2] if len(sys.argv) > 2 else 'https://fm1-workbench.web.app').rstrip('/')
-SKIP = {'test_dx7.cjs'}
 sha = lambda b: hashlib.sha256(b).hexdigest()
 
 in_ref = set(subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', REF, 'app'], text=True).split())

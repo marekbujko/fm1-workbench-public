@@ -18,8 +18,9 @@ function wavBytes(x, sr, raw = false) {           // raw: keep the level (no pea
   for (let i = 0; i < x.length; i++) b.writeInt16LE(Math.round(x[i] / peak * 0.9 * 32767), 44 + i * 2);
   return b;
 }
-function render(events, sr = 22050) {
+function render(events, sr = 22050, profile) {
   const c = new FM1Core(sr);
+  if (profile) c.profile = profile;                // 'va': as FM-1+VA
   for (const e of events) c.queue(e.b, Math.round(e.t / 1000 * sr));
   const n = Math.ceil(((events.length ? events[events.length - 1].t : 0) / 1000 + 0.4) * sr), out = new Float32Array(n), blk = new Float32Array(128);
   for (let f = 0; f < n; f += 128) { c.render(blk, f); out.set(blk.subarray(0, Math.min(128, n - f)), f); }
@@ -34,7 +35,7 @@ for (const j of jobs) {
   if (j.tune && ctx.FM1T) Object.assign(ctx.FM1T, j.tune);   // experiment knobs (FB_SCALE, OUT_LP_HZ)
   if (j.eventsIn) {                           // raw MIDI events [{t, b}] -> software FM-1 render (synth comparisons)
     const ev = JSON.parse(fs.readFileSync(j.eventsIn, 'utf8'));
-    fs.writeFileSync(j.wav, wavBytes(render(ev, j.sr || 22050), j.sr || 22050, j.raw));
+    fs.writeFileSync(j.wav, wavBytes(render(ev, j.sr || 22050, j.profile), j.sr || 22050, j.raw));
     summary.push({ events: ev.length });
     continue;
   }

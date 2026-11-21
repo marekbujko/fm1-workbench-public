@@ -1,0 +1,77 @@
+{
+ "banks": [
+  {
+   "name": "Greetings",
+   "character": "natural",
+   "phrases": [
+    "Hello.",
+    "Good morning.",
+    "Good evening.",
+    "How are you?",
+    "I am fine.",
+    "Thank you.",
+    "You are welcome.",
+    "Goodbye.",
+    "Yes.",
+    "No.",
+    "Maybe.",
+    "Please.",
+    "What is your name?",
+    "I am a synthesizer.",
+    "Nice to meet you.",
+    "See you tomorrow."
+   ]
+  },
+  {
+   "name": "Counting",
+   "character": "robot",
+   "phrases": [
+    "One.",
+    "Two.",
+    "Three.",
+    "Four.",
+    "Five.",
+    "Six.",
+    "Seven.",
+    "Eight.",
+    "Nine.",
+    "Ten.",
+    "Eleven.",
+    "Twelve.",
+    "Thirteen.",
+    "Fourteen.",
+    "Fifteen.",
+    "Sixteen."
+   ]
+  },
+  {
+   "name": "Stage",
+   "character": "excited",
+   "phrases": [
+    "Check, one, two.",
+    "Are you ready?",
+    "Here we go.",
+    "One more time.",
+    "Turn it up.",
+    "Make some noise.",
+    "Thank you very much.",
+    "Good night.",
+    "Play it again.",
+    "Turn up the bass.",
+    "Listen to this.",
+    "I am the FM-1.",
+    "I can speak.",
+    "Can you hear me?",
+    {
+     "text": "Hello world.",
+     "character": "cathedral"
+    },
+    {
+     "text": "The end.",
+     "character": "giant",
+     "speed": 80
+    }
+   ]
+  }
+ ]
+}

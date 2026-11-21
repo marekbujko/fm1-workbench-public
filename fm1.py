@@ -11,10 +11,18 @@ MIDI_OUT = _port(mido.get_output_names())
 
 def _audio_in():
     """FM-1 USB audio input, looked up by name (device indices change when devices come and go).
-    Windows: "Microphone (FM-1 Audio)" via MME. Elsewhere (Core Audio, ALSA): the first FM-1 input."""
+    Windows: "Microphone (FM-1 Audio)" through WDM-KS, which hands over the unit's samples as they are. The other
+    Windows paths (MME, DirectSound, shared WASAPI) go through the system's microphone processing, which turns a steady
+    low tone down as if it were hum (FINDINGS.md, "Windows changes what it records"). WDM-KS needs the device to
+    itself: FM1_AUDIO_API=MME picks another path while another program holds it. Elsewhere (Core Audio, ALSA): the
+    first FM-1 input."""
+    import os
     found = [(i, sd.query_hostapis(d['hostapi'])['name']) for i, d in enumerate(sd.query_devices())
              if 'FM-1' in d['name'] and d['max_input_channels'] > 0]
-    return next((i for i, api in found if api == 'MME'), found[0][0] if found else None)
+    for want in (os.environ.get('FM1_AUDIO_API'), 'Windows WDM-KS', 'MME'):
+        hit = next((i for i, api in found if api == want), None)
+        if hit is not None: return hit
+    return found[0][0] if found else None
 
 
 AUDIO_IN, SR = _audio_in(), 44100
@@ -51,6 +59,41 @@ def recording(seconds_max=60):
             pass
     a = np.concatenate(chunks) if chunks else np.zeros((0, 2), 'float32')
     res['audio'] = a[:limit].mean(axis=1)
+
+
+SILENT_DB = -90        # the idle unit records at -99.5 dB; a full-level sine at about -26
+
+
+def level_db(seconds=0.2):
+    """Level of the FM-1's audio right now (the first 100 ms of a new stream are skipped: it ramps in)."""
+    with recording(seconds_max=seconds + 0.6) as rec:
+        time.sleep(seconds + 0.1)
+    x = rec['audio'][int(0.1 * SR):]
+    if not len(x):
+        raise RuntimeError('FM-1 audio capture delivered no samples after the 100 ms warm-up')
+    return float(10 * np.log10(np.mean(x ** 2) + 1e-12))
+
+
+def silence(port, timeout=5.0):
+    """Make the unit silent before a measurement, and check that it is. Returns the level reached (dB).
+
+    Note-offs end held notes, but nothing ends a release tail: it keeps the release rate of the voice the note was
+    played with (parameter changes never reach a sounding note), CC 120 / 123 are ignored, and a slow one lasts for
+    minutes. So the tails are stolen: every operator is set to level 0 with an instant release and 32 notes are played,
+    which takes over all the voices (12 notes are enough, 8 are not). This leaves the edit buffer silent - send the
+    voice afterwards."""
+    for n in range(128): port.send(mido.Message('note_off', note=n))
+    for op in range(6):
+        for p, v in ((3, 99), (7, 0), (16, 0)):                            # R4, L4, output level
+            dx7_param(port, 21 * op + p, v)
+    for n in range(36, 68): port.send(mido.Message('note_on', note=n, velocity=1))
+    for n in range(36, 68): port.send(mido.Message('note_off', note=n))
+    t0 = time.time()
+    while True:
+        db = level_db()
+        if db < SILENT_DB: return db
+        if time.time() - t0 > timeout:
+            raise RuntimeError(f'the FM-1 is still sounding ({db:.1f} dB) - a note stuck by another program?')
 
 
 def seg(audio, t0, t1):

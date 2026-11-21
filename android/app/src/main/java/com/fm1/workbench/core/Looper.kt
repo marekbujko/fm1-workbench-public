@@ -102,6 +102,14 @@ class Looper(private val engine: Engine, private val now: () -> Double) : Engine
         e.dur = maxOf(10.0, now() - start)
     }
 
+    /** A note whose time and length are already known (the arpeggiator plans its notes ahead): recorded where it sounds. */
+    fun noteAt(note: Int, vel: Int, vced: IntArray?, t: Double, dur: Double) = synchronized(engine) {
+        if (state != State.RECORDING && state != State.OVERDUBBING) return
+        var off = t - t0
+        if (state == State.OVERDUBBING) off = ((off % lengthMs) + lengthMs) % lengthMs
+        events += Ev(off, note, vel, dur, vced?.copyOf(), layer, false)
+    }
+
     private fun endHeldNotes() {
         val t = now()
         for ((_, p) in open) p.first.dur = maxOf(10.0, t - p.second)

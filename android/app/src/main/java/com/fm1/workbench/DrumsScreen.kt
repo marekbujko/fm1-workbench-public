@@ -83,10 +83,15 @@ fun DrumsScreen(vm: AppModel, toEditor: () -> Unit) {
         // transport
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = vm::togglePlay, modifier = Modifier.height(48.dp)) { Text(if (vm.seq.playing) "■ Stop" else "▶ Play", fontSize = 16.sp) }
-            OutlinedButton(onClick = { vm.setBpm(p.bpm - 1) }) { Text("−") }
-            Text("${p.bpm} BPM", fontFamily = FontFamily.Monospace)
-            OutlinedButton(onClick = { vm.setBpm(p.bpm + 1) }) { Text("+") }
+            if (vm.sync == "follow") Text(if (vm.seq.follower.heard()) "${"%.1f".format(vm.seq.tempo())} BPM, from the clock" else "waiting for the clock", fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            else {
+                OutlinedButton(onClick = { vm.setBpm(p.bpm - 1) }) { Text("−") }
+                Text("${p.bpm} BPM", fontFamily = FontFamily.Monospace)
+                OutlinedButton(onClick = { vm.setBpm(p.bpm + 1) }) { Text("+") }
+            }
         }
+        // MIDI clock (core/Clock.kt): to the FM-1 so its own arpeggiator and sequencer keep time with the drums, or from it
+        Pick("Clock", listOf("off" to "Off", "play" to "Send while playing", "always" to "Send always", "follow" to "Follow the FM-1"), vm.sync) { vm.setSync(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             var rateOpen by remember { mutableStateOf(false) }
             Box {
@@ -124,6 +129,19 @@ fun DrumsScreen(vm: AppModel, toEditor: () -> Unit) {
             Text("track length ${tr.len}", color = Dim, fontSize = 12.sp)
             OutlinedButton(onClick = { tr.len = (tr.len - 1).coerceAtLeast(1); vm.touched() }, contentPadding = PaddingValues(10.dp, 0.dp)) { Text("−") }
             OutlinedButton(onClick = { tr.len = (tr.len + 1).coerceAtMost(MAX_STEPS); vm.touched() }, contentPadding = PaddingValues(10.dp, 0.dp)) { Text("+") }
+        }
+        // track tools (core/PatGen.kt): on this track, within its length
+        var acidScale by remember { mutableStateOf("pentam") }
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { vm.acidLine(acidScale) }) { Text("Acid line") }
+            Pick("", com.fm1.workbench.core.Play.SCALES.map { it.first to it.second }, acidScale) { acidScale = it }
+            OutlinedButton(onClick = { vm.diceTrack() }) { Text("Dice") }
+            OutlinedButton(onClick = vm::reverseTrack) { Text("Reverse") }
+            OutlinedButton(onClick = { vm.shiftTrack(-1) }, contentPadding = PaddingValues(10.dp, 0.dp)) { Text("◀") }
+            OutlinedButton(onClick = { vm.shiftTrack(1) }, contentPadding = PaddingValues(10.dp, 0.dp)) { Text("▶") }
+            OutlinedButton(onClick = vm::undoTool, enabled = vm.canUndoTool) { Text("Undo") }
+            // FM-1+VA's 8-Bit engine: twelve tracks on the keys its drums are on (core/UnitEngine.kt)
+            if (vm.firmware == "va") OutlinedButton(onClick = vm::chipKit) { Text("8-Bit kit") }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             (0 until MAX_STEPS / 16).forEach { pg -> FilterChip(page == pg, { page = pg }, label = { Text("${pg * 16 + 1}–${pg * 16 + 16}") }) }
@@ -222,10 +240,14 @@ fun DrumsScreen(vm: AppModel, toEditor: () -> Unit) {
 @Composable
 fun KitPicker(vm: AppModel) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { open = true }, enabled = vm.kits.isNotEmpty()) { Text("Kit: ${vm.kitName}  ▾") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            vm.kits.forEach { k -> DropdownMenuItem(text = { Text("${k.name} (${k.tracks.size})") }, onClick = { vm.applyKit(k); open = false }) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box {
+            OutlinedButton(onClick = { open = true }, enabled = vm.kits.isNotEmpty()) { Text("Kit: ${vm.kitName}  ▾") }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                vm.kits.forEach { k -> DropdownMenuItem(text = { Text("${k.name} (${k.tracks.size})") }, onClick = { vm.applyKit(k); open = false }) }
+            }
         }
+        // kits.json is built from the voice library and measured on the unit: a build without it has the starter kit only
+        if (!vm.loading && vm.kits.isEmpty()) Text("This build has no other kits (“Voices” in the README).", color = Dim, fontSize = 12.sp)
     }
 }

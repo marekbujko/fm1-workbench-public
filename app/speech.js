@@ -748,7 +748,7 @@ const Speech = (() => {
     return v;
   }
 
-  // frames -> notes [{v, key, start, dur}] (one per hop)
+  // frames -> notes [{v, key, start, dur, pitch, p (phone), gain (level under the loudest, in output-level steps)}] (one per hop)
   function plan(frames, { emax = 0, hop = 20, silenceDb = -42, base = 45, bright = 54, slope = 0.8, release = 85, design = 'fixedfm', vib = 0,
     fric = 'band', fricDepth = 84, fricUpper = -8, fricSpread = 1, hfVoiced = -16, hfAspirate = -20, burst = true, burstDecay = 72, hfVowel = -20, vowelDb = -18,
     formant = 1, whisper = false, stutter = 0, inharm = 0,
@@ -798,7 +798,7 @@ const Speech = (() => {
               const hold = fine ? pegLevel(pitch - key) : 50, from = glide && lastPitch != null ? pegLevel(lastPitch - key) : hold;
               Object.assign(v.g, { PL4: from, PL1: hold, PL2: hold, PL3: hold, PR1: glide || 99, PR2: 99, PR3: 99, PR4: 0 });
             }
-            notes.push({ v, key, start: n * HOP, dur: D + overlap, pitch: notePitch, diph: true });
+            notes.push({ v, key, start: n * HOP, dur: D + overlap, pitch: notePitch, diph: true, p: frames[n].p, gain });
           }
           lastPitch = pitch; quietBefore = false; prevVoiced = true;
           n = n + Math.ceil((end - n) / step) * step - step;
@@ -862,48 +862,152 @@ const Speech = (() => {
         v.ops.forEach(o => Object.assign(o, { R1: 99, L1: 99, R2: burstDecay, L2: 0, R3: 99, L3: 0 }));
       soften(v, notePitch != null);
       prevVoiced = notePitch != null;
-      notes.push({ v, key, start: n * HOP, dur: stutter ? hop * stutter : hop + overlap, pitch: notePitch });
+      notes.push({ v, key, start: n * HOP, dur: stutter ? hop * stutter : hop + overlap, pitch: notePitch, p: g[0].p, gain });
     }
     return notes;
+  }
+
+  // ---- layers with a sound of their own: more tracks on one FM-1, as the sequencer plays a kit on it ----
+  // A note takes a snapshot of the voice when it starts. So a layer's note is struck while the unit holds the layer's
+  // voice: the parameter changes to it go just before the layer's note, and the changes back just before the next
+  // speech note. A layer's voice is the speech voice of that moment with a few operators changed (about a dozen
+  // changes each way), and a layer's notes are long, so the unit's voice is switched a few times a second, not every
+  // 20 ms. Each track has keys of its own, because a note-off releases the oldest voice of its key and that must be
+  // the note it is meant for: the speech on its key and the octave above, the sub an octave below, the soft tone two
+  // octaves below with its ratios times four, the nasal three below with times eight.
+  //   soft   a mellow tone at the voice's pitch under the voiced notes: operator 1 with a little of operator 2 in it
+  //          (the fundamental and a few low harmonics), a soft start and end, one note for as long as the pitch stays
+  //          on its key
+  //   nasal  a murmur for m, n and ng: operator 1 fixed at the nasal resonance (270 Hz) with the pitch in it, and a
+  //          quiet second resonance at 1 kHz; from one note before the nasal to its end. 'all': under every voiced
+  //          note, a nasal colour for the whole voice
+  const NASAL = /^(m|n|ng)$/;
+  const LAYERS = {
+    soft: { key: -24, ahead: 5, voice(main, level, { softMod = 64 }) {
+      const v = DX7.clone(main), o = v.ops;
+      for (const k of [2, 3, 4]) o[k].OL = 0;
+      Object.assign(o[0], { MODE: 0, FC: 4, FF: 0, OL: level, R1: 72, L1: 99, L2: 99, L3: 99, R4: 66 });
+      Object.assign(o[1], { MODE: 0, FC: 4, FF: 0, OL: softMod, L1: 99, L2: 99, L3: 99 });
+      Object.assign(v.g, { ALG: A22, PL1: 50, PL2: 50, PL3: 50, PL4: 50 });
+      return v;
+    } },
+    nasal: { key: -36, ahead: 10, voice(main, level, { nasalHz = 270, nasalMod = 62 }) {
+      const v = DX7.clone(main), o = v.ops;
+      for (const k of [3, 4]) o[k].OL = 0;
+      fixedFreq(o[0], nasalHz); Object.assign(o[0], { OL: level, R1: 80, L1: 99, L2: 99, L3: 99, R4: 66 });
+      Object.assign(o[1], { MODE: 0, FC: 8, FF: 0, OL: nasalMod, L1: 99, L2: 99, L3: 99 });
+      fixedFreq(o[2], 1000); Object.assign(o[2], { OL: Math.max(0, level - 20), R1: 80, L1: 99, L2: 99, L3: 99, R4: 66 });
+      Object.assign(o[5], { MODE: 0, FC: 8, FF: 0 });
+      Object.assign(v.g, { ALG: A22, PL1: 50, PL2: 50, PL3: 50, PL4: 50 });
+      return v;
+    } },
+  };
+  // Runs of notes that follow each other without a gap and that `pick` accepts: [first, last] (indexes into notes).
+  function runs(notes, pick, sameKey) {
+    const out = []; let cur = null;
+    notes.forEach((nt, i) => {
+      const last = cur && notes[cur[1]];
+      if (cur && pick(nt) && nt.start <= last.start + last.dur && (!sameKey || nt.key === notes[cur[0]].key)) cur[1] = i;
+      else { if (cur) out.push(cur); cur = pick(nt) ? [i, i] : null; }
+    });
+    if (cur) out.push(cur);
+    return out;
+  }
+  // The layers' notes for the speech notes: [{track, at (the speech note it starts with), start, end (ms), key, level}]
+  function layerNotes(notes, { soft = 0, nasal = 'off', nasalLevel = 99 } = {}) {
+    const out = [], level = (r, top) => Math.max(0, Math.min(99, top + Math.round(notes.slice(r[0], r[1] + 1).reduce((x, nt) => x + (nt.gain || 0), 0) / (r[1] - r[0] + 1))));
+    const add = (track, r, top, from = r[0]) => {
+      const first = notes[from], last = notes[r[1]], key = notes[r[0]].key + LAYERS[track].key;
+      if (key >= 0) out.push({ track, at: from, start: first.start - LAYERS[track].ahead, end: last.start + last.dur, key, level: level(r, top) });
+    };
+    const voicedNote = nt => nt.pitch != null && !nt.diph;
+    if (soft > 0) for (const r of runs(notes, voicedNote, true)) add('soft', r, soft);
+    if (nasal === 'all') for (const r of runs(notes, voicedNote, true)) add('nasal', r, nasalLevel - 8);
+    else if (nasal === 'nasals') for (const r of runs(notes, nt => NASAL.test(nt.p || ''), false)) {
+      const before = r[0] > 0 && notes[r[0] - 1].pitch != null && notes[r[0]].start <= notes[r[0] - 1].start + notes[r[0] - 1].dur ? r[0] - 1 : r[0];
+      add('nasal', r, nasalLevel, before);
+    }
+    return out;
   }
 
   // notes -> timed MIDI [{t (ms), b (bytes)}]: param diffs right after the previous note-on, alternating octave keys.
   // sync: start each voiced note a whole number of pitch periods after the previous voiced note, so the new note's
   // oscillators (reset to phase 0 at note-on) line up with the one it overlaps instead of cancelling it - the 50 Hz
   // "gravel" of a chain of 20 ms notes. The octave-alternating key keeps the same frequencies, so it stays aligned.
-  function toEvents(notes, { ch = 0, lead = 40, msPerParam = 0.17, fx = null, fxCh = 1, sync = true } = {}) {
+  // voices, lag, sub: more notes for every note, on one FM-1 (with FMX, Unison with Lag or the Sub octave stack does
+  // it with engines). On the unit a key holds several voices and a note-off releases the oldest (test_restrike.py), so
+  // each note can be struck again, `voices` - 1 times within `lag` ms (FMX's scatter): copies a little later in time,
+  // which is what made the speech easier to follow (FINDINGS.md "Speech on the unit: more voices a note"). sub adds the
+  // key an octave below to a voiced note: its formants are fixed-frequency operators, so only the pitch drops, an
+  // octave subharmonic under the voice (not on a gliding diphthong, whose pitch is the fixed-frequency one).
+  // A copy must take the same snapshot of the voice as its note. So when notes are layered the parameter changes of
+  // a note go just before it instead of early, and a copy that would come after the next changes moves in front of
+  // them (or is left out when that puts it on top of another). tight asks for that timing without more notes.
+  // soft, nasal: the layers above.
+  function toEvents(notes, opts = {}) {
+    const { ch = 0, lead = 40, msPerParam = 0.17, fx = null, fxCh = 1, fxBase = 0, sync = true, voices = 1, lag = 20, sub = false, tight = false } = opts;
     const ev = [], dev = { buf: null };
-    if (fx && fx.length) fx.forEach(([c, val]) => ev.push({ t: 0, b: [0xB0 | fxCh, c, val] }));
-    let flip = 0, lastOn = -1e9, lastVoicedOn = null, lastPeriod = 0;
-    for (const nt of notes) {
-      flip ^= 1;
-      const key = nt.key + 12 * flip, v = flip ? octaveUp(nt.v) : nt.v;
-      const want = DX7.toVced(v); want[144] = 24; want.push(63);
-      const start = nt.start + lead;
+    if (fx && fx.length) fx.forEach(([c, val]) => ev.push({ t: 0, b: [0xB0 | fxCh, fxBase + c, val] }));   // fxBase: 70 on M-VAVE V16
+    const late = Array.from({ length: Math.max(0, voices - 1) }, (_, e) => lag * (((e + 1) * 0.6180339887498949) % 1)).sort((x, y) => x - y);
+    // what is struck, in the order of its time: the speech notes on octave keys in turn, and the layers' notes
+    let flip = 0;
+    const strikes = notes.map(nt => { flip ^= 1; return { nt, t: nt.start, key: nt.key + 12 * flip, v: flip ? octaveUp(nt.v) : nt.v }; });
+    const extra = layerNotes(notes, opts).map(l => ({ layer: l, t: l.start, key: l.key, v: LAYERS[l.track].voice(strikes[l.at].v, l.level, opts) }));
+    const layered = voices > 1 || sub || tight || extra.length > 0;
+    const all = extra.length ? [...strikes, ...extra].map((x, i) => ({ x, i })).sort((a, b) => a.x.t - b.x.t || a.i - b.i).map(y => y.x) : strikes;
+    let lastOn = -1e9, lastVoicedOn = null, lastPeriod = 0, prev = null;
+    const copies = until => {                      // of the speech note before: they must sound before `until`
+      if (!prev) return;
+      const used = [0];
+      for (let d of late) {
+        if (prev.on + d > until - 0.3) d = until - 0.3 - prev.on;
+        if (d < 1 || used.some(u => Math.abs(u - d) < 1)) continue;
+        used.push(d);
+        ev.push({ t: prev.on + d, b: [0x90 | ch, prev.key, 110] });
+        ev.push({ t: prev.on + d + prev.dur, b: [0x80 | ch, prev.key, 0] });
+      }
+      prev = null;
+    };
+    for (const x of all) {
+      const { nt, key } = x;
+      const want = DX7.toVced(x.v); want[144] = 24; want.push(63);
+      const start = x.t + lead;
       const at = Math.max(lastOn + 1, start - 15);
-      let k = 0;
+      const changes = [];
       for (let p = 0; p <= 155; p++) {
         if (p > 144 && p < 155) continue;
         if (dev.buf && dev.buf[p] === want[p]) continue;
-        ev.push({ t: at + k * msPerParam, b: DX7.paramSysex(p, want[p], ch) }); k++;
+        changes.push(DX7.paramSysex(p, want[p], ch));
       }
+      const k = changes.length;
       dev.buf = want;
       let on = Math.max(start, at + k * msPerParam + 0.5);
-      if (sync && nt.pitch != null && lastVoicedOn != null && lastPeriod > 0) {
+      if (nt && sync && nt.pitch != null && lastVoicedOn != null && lastPeriod > 0) {
         const earliest = at + k * msPerParam + 0.5;
         let m = Math.round((on - lastVoicedOn) / lastPeriod);
         let t = lastVoicedOn + m * lastPeriod;
         while (t < earliest) t += lastPeriod;
         on = t;
       }
-      if (nt.pitch != null) { lastVoicedOn = on; lastPeriod = 1000 / midiHz(nt.pitch); } else lastVoicedOn = null;
+      if (nt) { if (nt.pitch != null) { lastVoicedOn = on; lastPeriod = 1000 / midiHz(nt.pitch); } else lastVoicedOn = null; }
+      const from = layered ? on - 0.5 - k * msPerParam : at;
+      changes.forEach((b, j) => ev.push({ t: from + j * msPerParam, b }));
+      if (k || nt) copies(k ? from : Infinity);
       ev.push({ t: on, b: [0x90 | ch, key, 110] });
-      ev.push({ t: on + nt.dur, b: [0x80 | ch, key, 0] });
+      if (nt) {
+        ev.push({ t: on + nt.dur, b: [0x80 | ch, key, 0] });
+        if (sub && nt.pitch != null && !nt.diph && key >= 12) {
+          ev.push({ t: on + 0.05, b: [0x90 | ch, key - 12, 110] });
+          ev.push({ t: on + 0.05 + nt.dur, b: [0x80 | ch, key - 12, 0] });
+        }
+        prev = { on, key, dur: nt.dur };
+      } else ev.push({ t: Math.max(on + 20, x.layer.end + lead), b: [0x80 | ch, key, 0] });
       lastOn = on;
     }
+    copies(Infinity);
     if (fx && fx.length && ev.length) {
       const end = Math.max(...ev.map(e => e.t)) + 400;                // after the tail (reverb, delay)
-      fx.filter(([c]) => c % 4 === 0).forEach(([c]) => ev.push({ t: end, b: [0xB0 | fxCh, c, 0] }));
+      fx.filter(([c]) => c % 4 === 0).forEach(([c]) => ev.push({ t: end, b: [0xB0 | fxCh, fxBase + c, 0] }));
     }
     return ev.sort((a, b) => a.t - b.t);
   }
@@ -948,6 +1052,6 @@ const Speech = (() => {
     return { ...SMOOTHING[o.smooth || 'soft'], ...o, ...rest, base: (o.base ?? 45) + keyShift, speed: (o.speed ?? 1) * speedMul };
   }
 
-  return { load, setData, ready, lint, prosody, framesFromSeq, speak, analyse, framesFromRecording, plan, toEvents, octaveUp,
+  return { load, setData, ready, lint, prosody, framesFromSeq, speak, analyse, framesFromRecording, plan, toEvents, layerNotes, octaveUp,
     voiced, fricative, diphSingle, diphPair, diphSweep, pegRate, numWords, guess, lookup: w => lookup(w), HOP, CHARACTERS, SMOOTHING, character };
 })();

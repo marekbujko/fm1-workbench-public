@@ -36,9 +36,9 @@ const LFO_HZ: f64 = 5.8;
 const VOLUME: f64 = 0.456;
 /// The unit's output also rolls off the bass: a first-order high-pass at 20 Hz, measured with
 /// the init voice against this synth (-0.4 dB at 65 Hz, -1.4 at 33, -3.9 at 16, -8.4 at 8).
-/// The workbench's synth has no such filter, and it needs one: a feedback operator that
-/// modulates a carrier at the same pitch, a few cents apart, makes an offset that wanders at
-/// their beat rate, far below hearing (up to -5 dB of the signal on a library lead).
+/// Without it a feedback operator that modulates a carrier at the same pitch, a few cents
+/// apart, makes an offset that wanders at their beat rate, far below hearing (up to -5 dB of
+/// the signal on a library lead). The workbench's synth has the same filter.
 const OUT_HP_HZ: f64 = 20.0;
 /// After this long without a voice or a sound above `QUIET`, rendering is skipped. It is longer
 /// than the longest effect memory (the delay line, about a second).
@@ -75,9 +75,24 @@ const PRATE: [i32; 100] = [
 const PMS: [f64; 8] = [0.0, 10.0, 20.0, 33.0, 55.0, 92.0, 153.0, 255.0];
 /// Tremolo depth by amplitude-modulation sensitivity, in dB peak to peak at full depth.
 const AMS_DB: [f64; 4] = [0.0, 2.1, 5.3, 130.0];
-/// FM-1+VA LFO speed in Hz, measured through CC 76 at these speed values; between them the
-/// speed is interpolated on a logarithmic scale.
-const LFO_SPEEDS: [(f64, f64); 5] = [(0.0, 0.06), (31.0, 5.0), (62.0, 10.4), (86.0, 33.7), (99.0, 50.7)];
+/// FM-1+VA's LFO follows the voice's speed: Dexed's table of DX7 LFO speeds 0..99 in Hz (msfa
+/// lfo.cc), which Dexed plays 4437500000 / 2^32 = 1.033 times faster. Measured through CC 76 at
+/// 17 speeds from 5 to 99: 1.031 times the table at every one.
+const LFO_SPEED_HZ: [f64; 100] = [
+    0.062541, 0.125031, 0.312393, 0.437120, 0.624610, 0.750694, 0.936330, 1.125302,
+    1.249609, 1.436782, 1.560915, 1.752081, 1.875117, 2.062494, 2.247191, 2.374451,
+    2.560492, 2.686728, 2.873976, 2.998950, 3.188013, 3.369840, 3.500175, 3.682224,
+    3.812065, 4.000800, 4.186202, 4.310716, 4.501260, 4.623209, 4.814636, 4.930480,
+    5.121901, 5.315191, 5.434783, 5.617346, 5.750431, 5.946717, 6.062811, 6.248438,
+    6.431695, 6.564264, 6.749460, 6.868132, 7.052186, 7.250580, 7.375719, 7.556294,
+    7.687577, 7.877738, 7.993605, 8.181967, 8.372405, 8.504848, 8.685079, 8.810573,
+    8.986341, 9.122423, 9.300595, 9.500285, 9.607994, 9.798158, 9.950249, 10.117361,
+    11.251125, 11.384335, 12.562814, 13.676149, 13.904338, 15.092062, 16.366612, 16.638935,
+    17.869907, 19.193858, 19.425019, 20.833333, 21.034918, 22.502250, 24.003841, 24.260068,
+    25.746653, 27.173913, 27.578599, 29.052876, 30.693677, 31.191516, 32.658393, 34.317090,
+    34.674064, 36.416606, 38.197097, 38.550501, 40.387722, 40.749796, 42.625746, 44.326241,
+    44.883303, 46.772685, 48.590865, 49.261084,
+];
 /// Effect controllers as the unit's panel has them at power-on, every effect off.
 const FX_DEFAULTS: [(usize, u8); 17] = [
     (2, 80), (3, 2), (5, 1), (6, 50), (7, 30), (9, 40), (10, 40), (11, 30), (13, 30), (14, 50),
@@ -100,15 +115,8 @@ fn ams(sensitivity: u8) -> f64 {
     AMS_DB[sensitivity.min(3) as usize] * 256.0 / 6.02
 }
 
-fn lfo_hz(speed: u8) -> f64 {
-    let speed = speed as f64;
-    for pair in LFO_SPEEDS.windows(2) {
-        let ((a, fa), (b, fb)) = (pair[0], pair[1]);
-        if speed <= b {
-            return fa * (fb / fa).powf((speed - a) / (b - a));
-        }
-    }
-    50.7
+pub(crate) fn lfo_hz(speed: u8) -> f64 {
+    LFO_SPEED_HZ[speed.min(99) as usize] * 4437500000.0 / 4294967296.0
 }
 
 /// One algorithm: for each operator the operators that modulate it, and those that are heard.
@@ -594,8 +602,7 @@ impl Voice {
         let (sin, exp) = (&env.tables.sin, &env.tables.exp);
         let algorithm = self.algorithm;
         let feedback_op = algorithm.feedback as usize;
-        // The workbench's version lets a pedal-held voice run into its release; here the pedal
-        // holds the envelopes, as a sustain pedal should.
+        // The pedal holds the envelopes of a released note, as a sustain pedal should.
         let gate = self.down || self.sustained;
         for sample in out.iter_mut() {
             if self.counter & 31 == 0 {
@@ -931,9 +938,10 @@ impl Synth {
                 curve(-(offset - 1) / 3, p[o + 9], p[o + 11])
             };
             let mut level_units = (scale_out(p[o + 16]) + scaling).clamp(0, 127) << 5;
-            // Velocity: the DX7's table, but the FM-1 never boosts above the stored level
-            // (measured about 0.87 dB lower per sensitivity step), hence 257 rather than 239.
-            level_units += ((p[o + 15] as i32 * (VEL[(velocity.min(127) >> 1) as usize] - 257) + 7) >> 3) << 4;
+            // Velocity: the FM-1 scales it to 0..99 (x 100 / 128) and then uses Dexed's table, so
+            // 127 gives the stored level and nothing boosts above it (measured at 43 velocities).
+            let scaled = (velocity.min(127) as usize * 100) >> 7;
+            level_units += ((p[o + 15] as i32 * (VEL[scaled >> 1] - 239) + 7) >> 3) << 4;
             let (mode, coarse, fine, detune) = (p[o + 17], p[o + 18], p[o + 19] as f64, p[o + 20] as f64);
             let cents = if self.va { 0.9 } else { 2.8 };
             let op = &mut voice.ops[n];
@@ -993,30 +1001,23 @@ impl Synth {
 
     /// Render the next `out.len()` samples (mono). Queued messages take effect at their sample.
     pub fn render(&mut self, out: &mut [f32]) {
-        self.render_raw(out);
-        if self.idle() && self.dc_y.abs() < 1e-12 {
-            (self.dc_x, self.dc_y) = (0.0, 0.0);
-            return;
-        }
-        for sample in out.iter_mut() {
-            let x = *sample as f64;
-            self.dc_y = x - self.dc_x + self.dc_r * self.dc_y;
-            self.dc_x = x;
-            // Below -200 dB the filter's own decay is cut off, so that silence is exact zeros.
-            if self.dc_y.abs() < 1e-10 {
-                self.dc_y = 0.0;
-            }
-            *sample = self.dc_y as f32;
-        }
+        self.render_output(out, true);
     }
 
-    /// The same without the output high-pass: exactly what the workbench's synth renders.
+    /// The same without the output high-pass.
     pub fn render_raw(&mut self, out: &mut [f32]) {
+        self.render_output(out, false);
+    }
+
+    fn render_output(&mut self, out: &mut [f32], highpass: bool) {
         out.fill(0.0);
         self.urgent = 0;
         let (start, n) = (self.now, out.len());
-        if self.queue.is_empty() && self.voices.is_empty() && self.idle() {
+        if self.queue.is_empty() && self.voices.is_empty() && self.idle() && (!highpass || self.dc_y.abs() < 1e-12) {
             self.now += n as u64;
+            if highpass {
+                (self.dc_x, self.dc_y) = (0.0, 0.0);
+            }
             return;
         }
         let env = self.env;
@@ -1049,6 +1050,17 @@ impl Synth {
         self.fx.process(out);
         let mut peak = 0f32;
         for sample in out.iter_mut() {
+            if highpass {
+                let x = *sample as f64;
+                self.dc_y = x - self.dc_x + self.dc_r * self.dc_y;
+                self.dc_x = x;
+                // Below -200 dB the filter's own decay is cut off, so silence is exact zeros.
+                if self.dc_y.abs() < 1e-10 {
+                    self.dc_y = 0.0;
+                }
+                *sample = self.dc_y as f32;
+            }
+            // The high-pass can overshoot on a loud transient: the soft limiter must be last.
             *sample = (*sample as f64).tanh() as f32;
             peak = peak.max(sample.abs());
         }
@@ -1292,7 +1304,7 @@ mod tests {
         let mean = |samples: &[f32]| samples.iter().sum::<f32>() / samples.len() as f32;
         let (raw, blocked) = (play(true), play(false));
         let (raw, blocked) = (&raw[22050..], &blocked[22050..]);
-        assert!(mean(raw).abs() > 0.1 * rms(raw), "the workbench's render has the offset: {} of {}", mean(raw), rms(raw));
+        assert!(mean(raw).abs() > 0.1 * rms(raw), "without the high-pass the render has the offset: {} of {}", mean(raw), rms(raw));
         // A wander this slow is cut by more than 30 dB.
         assert!(mean(blocked).abs() < 0.03 * mean(raw).abs(), "{} of {}", mean(blocked), mean(raw));
         // What is left is the same sound: the same strength at the note's pitch.
@@ -1313,6 +1325,23 @@ mod tests {
         for (note, hz, measured) in [(12u8, 16.35f32, -3.9f32), (24, 32.70, -1.4), (36, 65.41, -0.4)] {
             let ours = level(note, hz) - reference;
             assert!((ours - measured).abs() < 0.25, "note {note}: {ours} dB, the unit {measured} dB");
+        }
+    }
+
+    #[test]
+    fn loud_effects_and_the_highpass_do_not_exceed_full_scale() {
+        for sr in [22050.0, 32000.0, 44100.0, 48000.0, 96000.0] {
+            for note in [24, 60, 69] {
+                let mut synth = Synth::new(sr);
+                for (cc, value) in [(12, 1), (13, 100), (14, 100), (15, 100)] {
+                    synth.queue(0, &short(0xB1, cc, value));
+                }
+                synth.queue(0, &short(0x90, note, 127));
+                synth.queue((sr * 0.75) as u64, &short(0x80, note, 0));
+                let out = render(&mut synth, 1.0);
+                assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{sr} Hz, note {note}");
+                assert!(rms(&out[(sr * 0.25) as usize..(sr * 0.5) as usize]) > 0.5, "the limiter was not exercised");
+            }
         }
     }
 
@@ -1363,6 +1392,34 @@ mod tests {
             va: false,
             fx_channel: 1,
             events: vec![(0, short(0x90, 69, 100)), (11025, short(0x80, 69, 0))],
+        });
+        // The sustain pedal holds released notes, their pitch envelope too, until it goes up; a
+        // low note for the output's 20 Hz high-pass.
+        let mut voice = dx7::init_voice();
+        voice[126..130].copy_from_slice(&[99, 99, 99, 60]);
+        voice[130..134].copy_from_slice(&[40, 40, 40, 60]);
+        let mut events = whole(&voice, 0);
+        events.extend([
+            (100, short(0x90, 69, 100)),
+            (1100, short(0xB0, 64, 127)),
+            (2205, short(0x80, 69, 0)),
+            (3300, short(0x90, 24, 100)),
+            (4410, short(0x80, 24, 0)),
+            (13230, short(0xB0, 64, 0)),
+        ]);
+        list.push(Scenario { name: "pedal", sr: 22050.0, len: 22050, va: false, fx_channel: 1, events });
+        list.push(Scenario {
+            name: "loud fx",
+            sr: 48000.0,
+            len: 48000,
+            va: false,
+            fx_channel: 1,
+            events: vec![
+                (0, short(0xB1, 12, 1)), (0, short(0xB1, 13, 100)),
+                (0, short(0xB1, 14, 100)), (0, short(0xB1, 15, 100)),
+                (48, short(0x90, 24, 127)), (19200, short(0x80, 24, 0)),
+                (24000, short(0x90, 60, 127)), (43200, short(0x80, 60, 0)),
+            ],
         });
         // Chords of generated voices: every style, a spread of algorithms, three sample rates.
         for (index, style) in Style::ALL.into_iter().enumerate() {
@@ -1458,8 +1515,12 @@ mod tests {
             return;
         }
         let script = r#"
-            const fs = require('fs'), path = require('path');
-            const { FM1Core, FM1T } = require(path.join(process.argv[1], 'fm1-synth.js'));
+            const fs = require('fs'), path = require('path'), vm = require('vm');
+            // Run the script as the browser does rather than require() it: a package.json with
+            // "type": "module" anywhere above the workbench makes require() return nothing.
+            const ctx = { Math, console, performance: { now: () => 0 } }; vm.createContext(ctx);
+            vm.runInContext(fs.readFileSync(path.join(process.argv[1], 'fm1-synth.js'), 'utf8'), ctx);
+            const { FM1Core, FM1T } = vm.runInContext('({ FM1Core, FM1T })', ctx);
             const out = { tables: { VEL: FM1T.VEL, EXPSCALE: FM1T.EXPSCALE, PLV: FM1T.PLV, PRATE: FM1T.PRATE }, renders: [] };
             for (const s of JSON.parse(fs.readFileSync(0, 'utf8'))) {
               const core = new FM1Core(s.sr); core.profile = s.va ? 'va' : 'stock'; core.fxCh = s.fxCh; core.volume = s.volume;
@@ -1493,8 +1554,9 @@ mod tests {
         let text = serde_json::to_string(&job).unwrap();
         let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
         let output = node.wait_with_output().unwrap();
-        writer.join().unwrap().unwrap();
+        // Node's own message first: if it died early, the write fails with a broken pipe.
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        writer.join().unwrap().unwrap();
         let reference: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
 
         let table = |name: &str| -> Vec<i64> {
@@ -1516,7 +1578,7 @@ mod tests {
             }
             let mut mine = vec![0f32; scenario.len];
             for block in mine.chunks_mut(128) {
-                synth.render_raw(block);
+                synth.render(block);
             }
             assert_eq!(mine.len(), theirs.len());
             let worst = mine.iter().zip(&theirs).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);

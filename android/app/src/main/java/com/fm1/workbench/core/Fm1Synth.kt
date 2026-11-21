@@ -38,8 +38,23 @@ class Fm1Synth(val sr: Int) {
         /** Tremolo depth (level units p-p at LAMD 99) by AMS: 2.1 / 5.3 dB, AMS 3 silences (measured). */
         val AMS = doubleArrayOf(0.0, 2.1, 5.3, 130.0).map { it * 256 / 6.02 }.toDoubleArray()
         const val LFO_HZ = 5.8
+        /** FM-1+VA: Dexed's table of DX7 LFO speeds 0-99 in Hz, played 4437500000 / 2^32 times faster as Dexed does
+         *  (measured with CC 76: 1.031 times the table at 17 speeds). */
+        val LFO_SPEED_HZ = doubleArrayOf(
+            0.062541, 0.125031, 0.312393, 0.437120, 0.624610, 0.750694, 0.936330, 1.125302, 1.249609, 1.436782,
+            1.560915, 1.752081, 1.875117, 2.062494, 2.247191, 2.374451, 2.560492, 2.686728, 2.873976, 2.998950,
+            3.188013, 3.369840, 3.500175, 3.682224, 3.812065, 4.000800, 4.186202, 4.310716, 4.501260, 4.623209,
+            4.814636, 4.930480, 5.121901, 5.315191, 5.434783, 5.617346, 5.750431, 5.946717, 6.062811, 6.248438,
+            6.431695, 6.564264, 6.749460, 6.868132, 7.052186, 7.250580, 7.375719, 7.556294, 7.687577, 7.877738,
+            7.993605, 8.181967, 8.372405, 8.504848, 8.685079, 8.810573, 8.986341, 9.122423, 9.300595, 9.500285,
+            9.607994, 9.798158, 9.950249, 10.117361, 11.251125, 11.384335, 12.562814, 13.676149, 13.904338, 15.092062,
+            16.366612, 16.638935, 17.869907, 19.193858, 19.425019, 20.833333, 21.034918, 22.502250, 24.003841, 24.260068,
+            25.746653, 27.173913, 27.578599, 29.052876, 30.693677, 31.191516, 32.658393, 34.317090, 34.674064, 36.416606,
+            38.197097, 38.550501, 40.387722, 40.749796, 42.625746, 44.326241, 44.883303, 46.772685, 48.590865, 49.261084).map { it * 4437500000.0 / 4294967296.0 }.toDoubleArray()
         const val FB_SCALE = 0.25
         const val OUT_LP_HZ = 5600.0
+        /** ...and of the bass: a first-order high-pass at 20 Hz (vst/synth_check.py: -1.4 dB at 33 Hz, -3.9 at 16). */
+        const val OUT_HP_HZ = 20.0
 
         class Alg(val mods: Array<IntArray>, val fb: Int, val carriers: IntArray)
         val ALG: List<Alg> = listOf("2>1,6>5,5>4,4>3|6", "2>1,6>5,5>4,4>3|2", "3>2,2>1,6>5,5>4|6", "3>2,2>1,6>5,5>4|6", "2>1,4>3,6>5|6",
@@ -79,7 +94,7 @@ class Fm1Synth(val sr: Int) {
         }
     }
 
-    private class Op(val on: Boolean, val R: IntArray, val L: IntArray, val olUnits: Int, val rs: Int, val ams: Double,
+    private class Op(val on: Boolean, val R: IntArray, val L: IntArray, var olUnits: Int, val rs: Int, val ams: Double,
                      val fixed: Double, val ratio: Double) {
         var phase = 0.0; var dph = 0.0; var level = 0.0; var target = 0.0; var inc = 0.0; var rising = false; var ix = 0; var amod = 0.0
     }
@@ -87,14 +102,17 @@ class Fm1Synth(val sr: Int) {
     private class Lfo(var f: Double, var ph: Double, val wave: Int, val delay: Double, val ramp: Double, var pmd: Double, val amd: Double) {
         var sh = 0.0; var t = 0.0
     }
-    private class Voice(val key: Int, val alg: Alg, val baseHz: Double, val fbAmt: Double) {
+    private class Voice(val key: Int, var alg: Alg, val baseHz: Double, var fbAmt: Double) {
         var down = true; var held = false
         val ops = arrayOfNulls<Op>(7)
         val y = DoubleArray(7)
         var fb1 = 0.0; var fb2 = 0.0; var ctr = 0
         lateinit var peg: Peg; var pegActive = false
         lateinit var lfo: Lfo; var lfoActive = false
+        // FM-1+VA's envelope (envStep): stage, samples spent in it, the level the attack or decay last gave, the gain
+        var egSt = 0; var egT = 0.0; var egL = 0.0; var egG = 0.0; var egTo = 0.0; var egStep = 0.0; var egEnd = false
     }
+    private class Env { var on = false; var a = 0; var d = 0; var s = 100; var r = 0 }
 
     var buf: IntArray = INIT.copyOf(); private set          // edit buffer: VCED 0..154 + operator mask 155
     private var bank: List<IntArray>? = null
@@ -112,8 +130,14 @@ class Fm1Synth(val sr: Int) {
     var profile = "stock"
         set(v) { field = v; if (v != "va") master = 1.0 }
     private var master = 1.0
+    private var env = Env()                                 // FM-1+VA's envelope (envStep), as the unit starts: off
+    /** FM-1+VA's envelope: on (0 or 1), attack, decay, sustain, release (0-100). */
+    val envelope get() = intArrayOf(if (env.on) 1 else 0, env.a, env.d, env.s, env.r)
+    /** Semitones added to every ratio operator's pitch (FMX tunes its engines apart). */
+    @Volatile var tune = 0.0
     private var now = 0L
     private var lpZ = 0.0
+    private val hpR = exp(-2 * PI * OUT_HP_HZ / sr); private var hpX = 0.0; private var hpY = 0.0
     val activeVoices get() = voices.size
 
     /** Schedule a MIDI message at an absolute sample frame (thread-safe). */
@@ -123,7 +147,7 @@ class Fm1Synth(val sr: Int) {
         while (lo < hi) { val m = (lo + hi) ushr 1; if (q[m].f <= frame) lo = m + 1 else hi = m }
         q.add(lo, item)
     }
-    @Synchronized fun reset() { voices.clear(); q.clear() }
+    @Synchronized fun reset() { voices.clear(); q.clear(); sustain = false }
 
     private fun midi(b: IntArray) {
         val st = b[0]; val type = st and 0xF0
@@ -138,12 +162,98 @@ class Fm1Synth(val sr: Int) {
                 76 -> { buf[137] = to99; for (x in voices) x.lfo.f = lfoHz(to99); return }
                 77 -> { buf[139] = to99; for (x in voices) { x.lfo.pmd = to99 / 99.0 * PMS[buf[143]]; x.lfoActive = true }; return }
                 78 -> { buf[138] = to99; return }
+                // The knob controllers, as measured on the unit (test_knob_ccs.py, FINDINGS.md): feedback and
+                // algorithm are written to the voice it holds, all 128 values read back. Feedback reaches the notes
+                // that are sounding; a new algorithm is for the notes that follow.
+                71 -> {
+                    buf[135] = (v * 7 / 127.0).roundToInt()
+                    val fb = if (buf[135] != 0) FB_SCALE * 2.0.pow(buf[135] - 8.0) else 0.0
+                    for (x in voices) x.fbAmt = fb
+                    return
+                }
+                58 -> { buf[134] = v shr 2; return }
+                74 -> { brightness(v); return }
+                73, 75, 70, 72 -> {                               // the envelope's attack, decay, sustain, release
+                    val to100 = (v * 100 / 127.0).roundToInt()
+                    when (b[1]) { 73 -> env.a = to100; 75 -> env.d = to100; 70 -> env.s = to100; else -> env.r = to100 }
+                    if (!env.on) envOn()
+                    return
+                }
             }
         }
         if (type == 0xB0 && b[1] == 64) { sustain = b[2] >= 64; if (!sustain) voices.filter { it.held && !it.down }.forEach(::release); return }
-        if (type == 0xC0) bank?.let { buf = it[b[1] and 31].copyOf() }
+        if (type == 0xC0) {
+            // A preset selected on FM-1+VA brings its own envelope along, and the unit's presets have it off. (The
+            // presets themselves are not here: the voice stays, unless a bank was sent.)
+            if (profile == "va") env = Env()
+            bank?.let { buf = it[b[1] and 31].copyOf() }
+        }
+    }
+    /** FM-1+VA's brightness (CC 74), as read back from the unit (FINDINGS.md): the modulators of the algorithm in
+     *  force, which is every operator that is not a carrier, switched on or not, move together by as much as takes
+     *  the mean of their levels (rounded, a half upwards) to round(value * 99 / 127). Each stops at 0 and at 99, so a
+     *  level that was stopped is not where it was when the knob comes back. Carriers stay; algorithm 32 has no
+     *  modulator to move. The notes that are sounding move with it. */
+    private fun brightness(v: Int) {
+        val car = ALG[buf[134] and 31].carriers
+        val mods = (1..6).filter { it !in car }
+        if (mods.isEmpty()) return
+        val sum = mods.sumOf { buf[(6 - it) * 21 + 16] }
+        val d = (v * 99 / 127.0).roundToInt() - (2 * sum + mods.size) / (2 * mods.size)
+        if (d == 0) return
+        for (n in mods) {
+            val p = (6 - n) * 21 + 16; val was = buf[p]
+            buf[p] = (was + d).coerceIn(0, 99)
+            val units = (scaleOut(buf[p]) - scaleOut(was)) shl 5
+            for (x in voices) {
+                val o = x.ops[n]!!
+                o.olUnits += units; o.level = max(16.0, o.level + units)
+                if (o.ix <= 3) advance(o, o.ix)
+            }
+        }
+    }
+
+    /** FM-1+VA's envelope (CC 73 attack, 75 decay, 70 sustain, 72 release, each round(value * 100 / 127)), measured
+     *  on the unit's audio (test_knob_ccs.py, FINDINGS.md). It is off until one of the four arrives, and a selected
+     *  preset switches it off again. On, it is a gain on the whole voice, one for every note, in straight lines of
+     *  amplitude:
+     *    attack   from nothing to full in 8 ms a step (0: at once);
+     *    decay    from full to the sustain level in 100 ms + 8 ms a step, the same time wherever that level is;
+     *    sustain  10 % of full + 0.7 % a step (so 80 % at 100, and never silent);
+     *    release  to nothing in 100 ms + 19.2 ms a step.
+     *  Each is worked out from the time the note has spent in that stage and the knobs as they are now, so a knob
+     *  moved under a note is heard at once, as a jump: a shorter attack or decay may be over already, a held note
+     *  follows the sustain knob. The release starts from the level the attack or the decay last gave (egL), which is
+     *  not where a held note is if the sustain knob has moved since, or if the decay was cut short.
+     *  The unit keeps all this going while the envelope is off, on the values it starts with (decay 0 to sustain
+     *  100). When the envelope comes on, the notes held start it from the attack, and the notes let go start their
+     *  release. The voice's own envelopes run under it: a voice that ends at once is not held by a long release
+     *  here, and a long release of the voice's own is cut to this one's. */
+    private fun envOn() {
+        env.on = true
+        for (v in voices) {
+            val key = v.down || v.held
+            v.egSt = if (key) 0 else 3; v.egT = 0.0; v.egEnd = false
+            if (key) v.egL = if (env.a != 0) 0.0 else 1.0
+            v.egG = v.egL; v.egTo = v.egL; v.egStep = 0.0
+        }
+    }
+    private fun envStep(v: Voice, n: Int) {                 // n samples on: the gain the voice reaches by the next call
+        val e = env; val sus = 0.1 + 0.007 * e.s
+        val g: Double
+        v.egT += n
+        when (v.egSt) {
+            0 -> { val t = 0.008 * e.a * sr; if (v.egT >= t) { v.egSt = 1; v.egT = 0.0; v.egL = 1.0 } else v.egL = v.egT / t; g = v.egL }
+            1 -> { val t = (0.1 + 0.008 * e.d) * sr; if (v.egT >= t) { v.egSt = 2; g = sus } else { v.egL = 1 - (1 - sus) * v.egT / t; g = v.egL } }
+            2 -> g = sus
+            else -> { val t = (0.1 + 0.0192 * e.r) * sr; v.egEnd = v.egT >= t; g = if (v.egEnd) 0.0 else v.egL * (1 - v.egT / t) }
+        }
+        v.egG = v.egTo; v.egTo = g; v.egStep = (g - v.egG) / 32
     }
     private fun sysex(b: IntArray) {
+        // Not the unit's: FMX's word to an engine that keeps its own voice through a program change (Fmx.kt), which
+        // on FM-1+VA would have switched the envelope off. 7D is the manufacturer number set aside for private use.
+        if (b.size >= 4 && b[1] == 0x7D && b[2] == 0x45) { if (profile == "va") env = Env(); return }
         if (b.size < 4 || b[1] != 0x43) return
         if ((b[2] and 0xF0) == 0x10 && b.size >= 7) {
             val p = ((b[3] and 3) shl 7) or b[4]
@@ -155,15 +265,8 @@ class Fm1Synth(val sr: Int) {
         }
     }
 
-    /** FM-1+VA LFO speed (measured with CC 76): LFS 31 = 5.0 Hz, 62 = 10.4, 86 = 33.7, 99 = 50.7 (log-interpolated). */
-    fun lfoHz(lfs: Int): Double {
-        val p = arrayOf(0.0 to 0.06, 31.0 to 5.0, 62.0 to 10.4, 86.0 to 33.7, 99.0 to 50.7)
-        for (i in 1 until p.size) if (lfs <= p[i].first) {
-            val (a, fa) = p[i - 1]; val (b, fb) = p[i]; val t = (lfs - a) / (b - a)
-            return fa * (fb / fa).pow(t)
-        }
-        return 50.7
-    }
+    /** FM-1+VA LFO speed in Hz for LFS 0-99. */
+    fun lfoHz(lfs: Int): Double = LFO_SPEED_HZ[lfs.coerceIn(0, 99)]
 
     private fun noteOn(key: Int, vel: Int) {
         val p = buf
@@ -185,8 +288,8 @@ class Fm1Synth(val sr: Int) {
             }
             val kls = if (off >= 0) curve((off + 1) / 3, p[o + 10], p[o + 12]) else curve(-(off - 1) / 3, p[o + 9], p[o + 11])
             var olUnits = (scaleOut(p[o + 16]) + kls).coerceIn(0, 127) shl 5
-            // velocity: DX7 table, but the FM-1 never boosts above the stored level (0.87 dB/KVS step lower: 257, not 239)
-            olUnits += ((p[o + 15] * (VEL[min(127, vel) shr 1] - 257) + 7) shr 3) shl 4
+            // velocity: the FM-1 scales it to 0-99 (x 100 / 128) and then uses Dexed's table (measured, test_velocity_lfo.py)
+            olUnits += ((p[o + 15] * (VEL[(min(127, vel) * 100 shr 7) shr 1] - 239) + 7) shr 3) shl 4
             val mode = p[o + 17]; val fc = p[o + 18]; val ff = p[o + 19]; val dt = p[o + 20]
             val op = Op(((p[155] shr (6 - n)) and 1) == 1, intArrayOf(p[o], p[o + 1], p[o + 2], p[o + 3]), intArrayOf(p[o + 4], p[o + 5], p[o + 6], p[o + 7]),
                 olUnits, rateScale(p[o + 13]), AMS[p[o + 14]],
@@ -211,6 +314,7 @@ class Fm1Synth(val sr: Int) {
     }
     private fun release(v: Voice) {
         v.down = false; v.held = false
+        v.egSt = 3; v.egT = 0.0
         for (n in 1..6) advance(v.ops[n]!!, 3)
         pegAdvance(v.peg, 3)
     }
@@ -231,11 +335,11 @@ class Fm1Synth(val sr: Int) {
     }
     private fun modUpdate(v: Voice, n: Int) {
         val g = v.peg
-        if (v.pegActive && (g.ix < 3 || (g.ix < 4 && !v.down))) {
+        if (v.pegActive && (g.ix < 3 || (g.ix < 4 && !v.down && !v.held))) {
             if (g.rising) { g.level += g.inc * n; if (g.level >= g.target) { g.level = g.target; pegAdvance(g, g.ix + 1) } }
             else { g.level -= g.inc * n; if (g.level <= g.target) { g.level = g.target; pegAdvance(g, g.ix + 1) } }
         }
-        var semis = if (v.pegActive) g.level * 12 / 32 else 0.0
+        var semis = (if (v.pegActive) g.level * 12 / 32 else 0.0) + tune
         var am = 0.0
         if (v.lfoActive) {
             val l = v.lfo
@@ -257,11 +361,12 @@ class Fm1Synth(val sr: Int) {
     }
     private fun renderVoice(v: Voice, out: FloatArray, i0: Int, i1: Int) {
         val mods = v.alg.mods; val car = v.alg.carriers; val y = v.y
+        val va = profile == "va"; val eg = va && env.on
         for (i in i0 until i1) {
-            if ((v.ctr++ and 31) == 0) modUpdate(v, 32)
+            if ((v.ctr++ and 31) == 0) { modUpdate(v, 32); if (va) envStep(v, 32) }
             for (k in 6 downTo 1) {
                 val o = v.ops[k]!!
-                if (o.ix < 3 || (o.ix < 4 && !v.down)) {
+                if (o.ix < 3 || (o.ix < 4 && !v.down && !v.held)) {       // the key or the pedal holds it
                     if (o.rising) {
                         if (o.level < 1716) o.level = 1716.0
                         o.level += (17 - floor(o.level / 256)) * o.inc
@@ -287,11 +392,13 @@ class Fm1Synth(val sr: Int) {
             }
             var sum = 0.0
             for (c in car) sum += y[c]
+            if (eg) { v.egG += v.egStep; sum *= v.egG }
             out[i] = (out[i] + sum).toFloat()
         }
     }
     private fun finished(v: Voice): Boolean {
         if (v.down || v.held) return false
+        if (profile == "va" && env.on && v.egEnd) return true     // FM-1+VA's envelope has closed
         for (c in v.alg.carriers) { val o = v.ops[c]!!; if (o.on && o.ix < 4 && o.level > 900) return false }
         return true
     }
@@ -313,7 +420,40 @@ class Fm1Synth(val sr: Int) {
         val a = 1 - exp(-2 * PI * OUT_LP_HZ / sr)
         for (k in 0 until n) { lpZ += a * (out[k] - lpZ); out[k] = (lpZ * g).toFloat() }
         fx.process(out)
+        // The high-pass also takes out the slow offset of a feedback operator beating against a carrier a few cents
+        // away, which the unit does not have (FINDINGS.md). Below -200 dB its own decay is cut off: silence is zeros.
+        for (k in 0 until n) {
+            val x = out[k].toDouble()
+            hpY = x - hpX + hpR * hpY; hpX = x
+            if (abs(hpY) < 1e-10) hpY = 0.0
+            out[k] = hpY.toFloat()
+        }
+        // The high-pass can overshoot on a loud transient: the soft limiter must be last.
         for (k in 0 until n) out[k] = tanh(out[k].toDouble()).toFloat()
+    }
+
+    // ---- for FMX's mix (core/Fmx.kt) ----
+    /** Drop one note: a released one first, else the oldest, as the engine steals. False when none sounds. */
+    @Synchronized fun shed(): Boolean {
+        if (voices.isEmpty()) return false
+        var k = voices.indexOfFirst { !it.down && !it.held }
+        if (k < 0) k = 0
+        voices.removeAt(k); return true
+    }
+    private fun isOn(b: IntArray) = (b[0] and 0xF0) == 0x90 && b.size > 2 && b[2] > 0
+    /** How many note-ons are queued before [frame]: the notes that start in the block up to it. */
+    @Synchronized fun onsBefore(frame: Long): Int { var n = 0; for (m in q) { if (m.f >= frame) break; if (isOn(m.b)) n++ }; return n }
+    /** Drop the first note-on queued: it never starts. False when none is. */
+    @Synchronized fun dropOn(): Boolean { val i = q.indexOfFirst { isOn(it.b) }; if (i < 0) return false; q.removeAt(i); return true }
+    /** Nothing sounds and no message is due before [frame]. */
+    @Synchronized fun idleBefore(frame: Long): Boolean = voices.isEmpty() && (q.isEmpty() || q[0].f >= frame)
+    /** Start out like [a]: its edit buffer, bank, profile, volumes and effect settings; no notes, nothing queued. */
+    @Synchronized fun copyFrom(a: Fm1Synth) {
+        voices.clear(); q.clear(); sustain = false; tune = 0.0
+        synchronized(a) {
+            buf = a.buf.copyOf(); bank = a.bank; profile = a.profile; master = a.master; volume = a.volume; fxCh = a.fxCh
+            for (k in 0 until 24) fx.set(k, a.fx.cc[k])
+        }
     }
 }
 

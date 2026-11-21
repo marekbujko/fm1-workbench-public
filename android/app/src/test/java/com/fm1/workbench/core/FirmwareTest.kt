@@ -17,7 +17,9 @@ class FirmwareTest {
 
     @Test fun vaSendsLfoControllers() {
         val cc = run("va").filter { it[0] and 0xF0 == 0xB0 }
-        assertEquals(listOf(listOf(0xB0, 76, 80), listOf(0xB0, 78, 42)), cc.map { it.toList() })   // 62*127/99, 33*127/99
+        // 62*127/99 and 33*127/99, each after the controller of the next speed up: the unit takes no notice of a
+        // controller for the value the parameter change has just put in its voice (FINDINGS.md)
+        assertEquals(listOf(listOf(0xB0, 76, 81), listOf(0xB0, 76, 80), listOf(0xB0, 78, 44), listOf(0xB0, 78, 42)), cc.map { it.toList() })
     }
 
     @Test fun stockSendsNoControllers() {
@@ -26,8 +28,8 @@ class FirmwareTest {
 
     @Test fun softSynthVaProfileFollowsCc76AndCc7() {
         val s = Fm1Synth(22050).apply { profile = "va" }
-        assertEquals(5.0, s.lfoHz(31), 1e-9)
-        assertEquals(50.7, s.lfoHz(99), 1e-9)
+        assertEquals(4.930480 * 4437500000.0 / 4294967296.0, s.lfoHz(31), 1e-9)    // 5.09 Hz
+        assertEquals(49.261084 * 4437500000.0 / 4294967296.0, s.lfoHz(99), 1e-9)   // 50.9 Hz
         // CC 7 = 0 silences the output
         s.queue(intArrayOf(0xB0, 7, 0), 0); s.queue(intArrayOf(0x90, 69, 100), 1)
         val out = FloatArray(2048); s.render(out, 0)

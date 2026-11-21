@@ -13,7 +13,7 @@ The unit's effects are switched off first. WAV pairs go to dumps/parity/.
 import base64, json, pathlib, subprocess, sys, time
 import numpy as np, mido
 import dx7
-from fm1 import out_port, recording, SR
+from fm1 import out_port, recording, silence, SILENT_DB, SR
 
 ROOT = pathlib.Path(__file__).resolve().parent
 OUT = ROOT / 'dumps' / 'parity'; OUT.mkdir(parents=True, exist_ok=True)
@@ -30,6 +30,8 @@ def vced_sysex(entry):
 def hardware(sx):
     with out_port() as o:
         for c in (0, 4, 8, 12, 16, 20): o.send(mido.Message('control_change', channel=1, control=c, value=0))
+        # A slow release from an earlier call (or an earlier program) would still be sounding under this note.
+        silence(o)
         # The voice goes to the unit as parameter changes, never as a dump: on Baud Girl's FM-1+VA firmware a
         # single-voice dump permanently overwrites the selected preset. (The software side still gets the dump.)
         d = sx[6:6 + 155]
@@ -43,6 +45,9 @@ def hardware(sx):
             o.send(mido.Message('note_off', note=NOTE))
             time.sleep(TAIL_MS / 1000)
         for n in range(128): o.send(mido.Message('note_off', note=n))
+    before = frames_db(rec['audio'][int(0.1 * SR):int((ON_MS - 50) / 1000 * SR)])
+    if len(before) and before.max() > SILENT_DB + 10:
+        print(f'warning: {before.max():.1f} dB before the note - the unit was not silent', file=sys.stderr, flush=True)
     return rec['audio']
 
 

@@ -90,6 +90,59 @@ main { display: grid; grid-template-columns: minmax(260px, 320px) 1fr minmax(280
 .fxname { font-weight: 600; margin-bottom: 2px; }
 #fx { display: flex; flex-direction: column; gap: 6px; }
 
+#tuningRow[hidden], #tuTableWrap[hidden], #fmxPanel[hidden], #fmxPanel [hidden], #fmxOffer[hidden], #monWrap[hidden], #plMutator[hidden] { display: none; }
+#plMutator input[type=number] { width: 4em; }
+#plMutator input[type=range] { width: 90px; }
+.fmx { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.fmx-engines { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+.fmx-engines .row { gap: 6px; }
+.fmx-engines .eng { font-weight: 600; min-width: 2ch; }
+.fmx-engines .voice { min-width: 11ch; }
+.fmx-engines input[type=number] { width: 4.5em; }
+.fmx-engines input[type=range] { width: 80px; }
+.fmx-room { display: flex; flex-direction: column; gap: 6px; }
+.fmx-plan { width: 100%; height: 240px; background: var(--panel2); border-radius: 8px; touch-action: none; cursor: grab; }
+.fmx-plan:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fmx-plan.dragging { cursor: grabbing; }
+.fmx-resp { width: 100%; height: 110px; background: var(--panel2); border-radius: 8px; }
+.fmx-room input[type=number] { width: 4.5em; }
+.fmx-room input[type=range] { width: 90px; }
+#fmxArrange { gap: 4px; }
+.tu-edit { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
+.tu-scale { display: flex; flex-direction: column; gap: 6px; flex: 0 1 230px; min-width: 190px; }
+.tu-scale input, .tu-scale textarea, #tuSpan { color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
+.tu-scale textarea { font-family: ui-monospace, Consolas, monospace; resize: vertical; }
+.tu-scale input:focus, .tu-scale textarea:focus, #tuSpan:focus { outline: none; border-color: var(--accent); }
+#tuRootHz { width: 84px; }
+.tu-notes { display: flex; flex-direction: column; gap: 8px; flex: 1 1 420px; min-width: 0; }
+.tu-error { color: var(--danger); font-size: 12px; }
+.tu-ruler { width: 100%; height: 46px; background: var(--panel2); border-radius: 8px; }
+.tu-table { border-collapse: collapse; font-size: 12px; width: 100%; }
+.tu-table th { text-align: left; color: var(--dim); font-weight: 600; padding: 2px 8px 4px 0; }
+.tu-table td { padding: 1px 8px 1px 0; font-family: ui-monospace, Consolas, monospace; white-space: nowrap; }
+.tu-table td button { padding: 0 6px; }
+#kalimbaTool, #organTool { grid-column: 1 / -1; }
+#organTool input[type=range] { flex: none; width: 60px; }
+#organTool .tag { min-width: 1ch; }
+#patTools input[type=range] { width: 70px; }
+#patTools .tag { min-width: 4ch; }
+#knobRow { flex-direction: row; }
+#knobRow.dim input { opacity: 0.5; }
+#knobRow .tag { min-width: 3ch; }
+#knobRow input[type=range] { width: 80px; }
+#unitRow, #vaPanel, #chipRow { flex-direction: row; }
+#vaPanel input[type=range] { width: 80px; }
+#vaPanel .tag { min-width: 4ch; }
+#grainRow input[type=range] { width: 70px; }
+#grainRow .tag { min-width: 4ch; }
+#additiveTool { grid-column: 1 / -1; }
+#kalimbaTool input[type=range] { flex: none; width: 90px; }
+#kalimbaTool .tag { min-width: 3ch; }
+.aids { display: flex; flex-direction: column; gap: 6px; }
+.aids[hidden] { display: none; }                 /* (display: flex would show a hidden row) */
+.aids input[type=range] { width: 70px; }
+.aids input[type=number] { width: 4.5em; }
+.aids .tag { min-width: 5ch; }
 .keys { position: relative; display: flex; height: 110px; user-select: none; touch-action: none; }
 .key.white { flex: 1; background: #eceef1; border: 1px solid #9aa1ad; border-radius: 0 0 5px 5px; color: #555; font-size: 10px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 4px; }
 .key.black { width: 0; position: relative; z-index: 2; }
@@ -206,3 +259,9 @@ button.on#spRec { border-color: var(--danger); color: var(--danger); }
 .sp-note.tone b, .sp-note.grammar b { color: var(--accent); }
 .sp-note.number b, .sp-note.abbr b, .sp-note.spell b { color: var(--accent2); }
 #chainSlots { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; width: 9ch; }
+#partsGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 4px 14px; }
+.part { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.part.dim label:not(.chk) { opacity: .45; }
+.part .tag { min-width: 3ch; }
+.part input[type=number] { width: 4.5em; }
+#partsNote.err { color: var(--danger); }

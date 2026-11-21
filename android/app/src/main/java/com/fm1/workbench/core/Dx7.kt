@@ -178,6 +178,20 @@ object Dx7 {
         Algorithm(edges, fb.toInt(), (1..6).filter { o -> edges.none { it.first == o } })
     }
 
+    /** FM-1+VA's brightness knob (CC 74), as read back from the unit (FINDINGS.md): the levels of operators 1 to 6
+     *  after it. The algorithm's modulators (every operator that is not a carrier) move together, by as much as takes
+     *  the mean of their levels (rounded, a half upwards) to round(value * 99 / 127); each stops at 0 and at 99. */
+    fun brightLevel(v: Int) = Math.round(v * 99 / 127.0).toInt()
+    /** The rounded mean of the modulators' levels, or null for an algorithm with no modulator (32). */
+    fun brightMean(alg: Int, levels: IntArray): Int? {
+        val mods = (1..6).filter { it !in ALGS[alg].carriers }
+        return if (mods.isEmpty()) null else (2 * mods.sumOf { levels[it - 1] } + mods.size) / (2 * mods.size)
+    }
+    fun brighten(alg: Int, levels: IntArray, v: Int): IntArray {
+        val mean = brightMean(alg, levels) ?: return levels.copyOf()
+        return IntArray(6) { i -> if (i + 1 in ALGS[alg].carriers) levels[i] else (levels[i] + brightLevel(v) - mean).coerceIn(0, 99) }
+    }
+
     fun freqLabel(v: IntArray, op: Int): String {
         val o = (6 - op) * 21
         val fc = v[o + 18]; val ff = v[o + 19]

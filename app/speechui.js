@@ -8,6 +8,13 @@ const SpeechUI = (() => {
     accent: +$('spAccent').value, bright: +$('spBright').value, design: $('spDesign').value, smooth: $('spSmooth').value,
     ...({ glide: { diph: 'sweep', diphEdge: 0.15 }, all: { diph: 'sweep', diphAll: true, diphEdge: 0.15 }, off: {} })[$('spDiph').value],
   });
+  // More voices a note and the sub octave are the unit's (a key holds several voices there, and each note-off releases
+  // one): the Software FM-1 and FMX release every voice of a key at once, so they get one voice a note. The soft
+  // tone and the nasal resonance have keys of their own, so every output plays them.
+  // Layered speech is played with sync joins and note-chain diphthongs whatever those two controls say: on the unit
+  // the crossfaded joins take the layers' gain away and gliding diphthongs some of it (FINDINGS.md).
+  const layers = soft => ({ soft: +$('spSoft').value, nasal: $('spNasal').value,
+    ...(!soft && Engine.out && !Engine.out.isSoft ? { voices: +$('spVoices').value, sub: $('spSub').value === '1' } : {}) });
   const status = s => { $('spStatus').textContent = s; };
   async function ensure() {
     if (Speech.ready()) return true;
@@ -16,10 +23,13 @@ const SpeechUI = (() => {
     catch (e) { status(''); log('Could not load speech data: ' + e.message, 'err'); return false; }
   }
 
-  // text/recording -> {frames, notes, events}
-  async function build() {
+  // text/recording -> {frames, notes, events}; soft: for the Software FM-1 whatever the output is (the WAV download)
+  async function build(soft = false) {
     if (!(await ensure())) return null;
-    const o = Speech.character($('spChar').value, opts());   // character preset on top of the sliders
+    const lay = layers(soft), layered = (lay.voices || 1) > 1 || !!lay.sub || lay.soft > 0 || lay.nasal !== 'off';
+    const chosen = opts();
+    if (layered) { chosen.smooth = 'sync'; delete chosen.diph; delete chosen.diphAll; delete chosen.diphEdge; }
+    const o = Speech.character($('spChar').value, chosen);   // character preset on top of the sliders
     let frames, emax = 0, info = null;
     if (st.src === 'text') {
       const text = $('spText').value.trim();
@@ -32,8 +42,8 @@ const SpeechUI = (() => {
       frames = r.frames; emax = r.emax;
     }
     const notes = Speech.plan(frames, { ...o, emax });
-    const events = Speech.toEvents(notes, { ...o, ch: Engine.ch, fxCh: S.fxCh });
-    st.last = { frames, notes, events };
+    const events = Speech.toEvents(notes, { ...o, ...lay, ch: Engine.ch, fxCh: S.fxCh, fxBase: fxNum(0), ...(fxNum(0) == null ? { fx: null } : {}) });
+    st.last = { frames, notes, events, layered };
     draw(frames, o);
     renderLint(info);
     return st.last;
@@ -74,7 +84,8 @@ const SpeechUI = (() => {
     const { prod, keys } = st.playing;
     Engine.stop(prod);
     if (Engine.out && Engine.out.isSoft) Engine.out.reset();
-    keys.forEach(k => Engine.send([0x80 | Engine.ch, k, 0]));
+    // (a layered key may hold several voices, and a note-off releases one: enough note-offs for all of them)
+    keys.forEach(k => { for (let n = st.last && st.last.layered ? 6 : 1; n > 0; n--) Engine.send([0x80 | Engine.ch, k, 0]); });
     finish();
   }
   async function speak() {
@@ -82,7 +93,10 @@ const SpeechUI = (() => {
     if (!Engine.out) { log('Choose an output first (the Software FM-1 works without hardware).', 'err'); return; }
     const r = await build();
     if (!r || !r.events.length) { if (r) status('Nothing to say (silence).'); return; }
-    status(`${r.notes.length} notes · ${(r.events[r.events.length - 1].t / 1000).toFixed(1)} s · ${r.events.filter(e => e.b[0] === 0xF0).length} parameter changes`);
+    const unitOnly = Engine.out.isSoft && (+$('spVoices').value > 1 || $('spSub').value === '1');
+    status(`${r.notes.length} notes · ${(r.events[r.events.length - 1].t / 1000).toFixed(1)} s · ${r.events.filter(e => e.b[0] === 0xF0).length} parameter changes`
+      + (r.layered ? ` · ${r.events.filter(e => (e.b[0] & 0xF0) === 0x90).length} voices (sync joins, note-chain diphthongs)` : '')
+      + (unitOnly ? ' · Voices a note and Sub octave are for the FM-1 itself' : ''));
     play(r.events);
   }
 
@@ -100,7 +114,7 @@ const SpeechUI = (() => {
     return new Blob([b], { type: 'audio/wav' });
   }
   async function downloadWav() {
-    const r = await build();
+    const r = await build(true);
     if (!r || !r.events.length) return;
     status('Rendering…');
     await new Promise(res => setTimeout(res, 20));
@@ -207,9 +221,9 @@ const SpeechUI = (() => {
     const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
     lbl('spKey', v => NAMES[v % 12] + (Math.floor(v / 12) - 1));
     lbl('spSpeed', v => v + '%'); lbl('spAccent', v => v ? '±' + v + ' st' : 'off'); lbl('spBright', v => v);
-    try { const s = JSON.parse(localStorage.getItem('fm1.speech') || '{}'); for (const k of ['spText', 'spChar', 'spSmooth', 'spDiph', 'spTone', 'spDesign', 'spKey', 'spSpeed', 'spAccent', 'spBright']) if (s[k] != null) { $(k).value = s[k]; $(k).dispatchEvent(new Event('input')); } } catch {}
-    const save = () => { try { localStorage.setItem('fm1.speech', JSON.stringify(Object.fromEntries(['spText', 'spChar', 'spSmooth', 'spDiph', 'spTone', 'spDesign', 'spKey', 'spSpeed', 'spAccent', 'spBright'].map(k => [k, $(k).value])))); } catch {} };
-    ['spText', 'spChar', 'spSmooth', 'spDiph', 'spTone', 'spDesign', 'spKey', 'spSpeed', 'spAccent', 'spBright'].forEach(k => $(k).addEventListener('change', () => { save(); if (Speech.ready()) build(); }));
+    try { const s = JSON.parse(localStorage.getItem('fm1.speech') || '{}'); for (const k of ['spText', 'spChar', 'spSmooth', 'spDiph', 'spTone', 'spDesign', 'spVoices', 'spSub', 'spSoft', 'spNasal', 'spKey', 'spSpeed', 'spAccent', 'spBright']) if (s[k] != null) { $(k).value = s[k]; $(k).dispatchEvent(new Event('input')); } } catch {}
+    const save = () => { try { localStorage.setItem('fm1.speech', JSON.stringify(Object.fromEntries(['spText', 'spChar', 'spSmooth', 'spDiph', 'spTone', 'spDesign', 'spVoices', 'spSub', 'spSoft', 'spNasal', 'spKey', 'spSpeed', 'spAccent', 'spBright'].map(k => [k, $(k).value])))); } catch {} };
+    ['spText', 'spChar', 'spSmooth', 'spDiph', 'spTone', 'spDesign', 'spVoices', 'spSub', 'spSoft', 'spNasal', 'spKey', 'spSpeed', 'spAccent', 'spBright'].forEach(k => $(k).addEventListener('change', () => { save(); if (Speech.ready()) build(); }));
     $('spSay').onclick = speak;
     $('spWav').onclick = downloadWav;
     $('spRec').onclick = record;
